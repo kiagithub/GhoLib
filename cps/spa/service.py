@@ -299,6 +299,26 @@ _COUNTRY_NAMES: dict[str, str] = {
 }
 _PRIORITY_REGIONS = ("GB", "CA", "DE", "FR", "JP", "KR", "AU", "NL", "ES", "IT", "CH", "SE", "BR", "MX", "IN", "SG", "IE")
 _NETFLIX_PROVIDER_IDS = frozenset({8, 175, 1796})
+_HBO_PROVIDER_IDS = frozenset({31, 384, 425, 616, 1825, 1899})
+_PRIME_PROVIDER_IDS = frozenset({9, 10, 119, 613, 2100})
+
+
+def _match_streaming_service(provider_id: Any, provider_name: str) -> str | None:
+    """Map a TMDB/JustWatch provider to canonical service id ('netflix' | 'hbo' | 'prime') if matched."""
+    low = (provider_name or "").strip().lower()
+    if provider_id in _NETFLIX_PROVIDER_IDS or "netflix" in low:
+        return "netflix"
+    if (
+        provider_id in _HBO_PROVIDER_IDS
+        or "hbo" in low
+        or low == "max"
+        or low.startswith("max ")
+        or " max" in low and "cinemax" not in low
+    ):
+        return "hbo"
+    if provider_id in _PRIME_PROVIDER_IDS or "amazon prime" in low or "prime video" in low:
+        return "prime"
+    return None
 
 
 def country_code_to_flag(code: str) -> str:
@@ -314,12 +334,19 @@ def summarize_global_streaming(
     title: str = "",
     home_region: str = "US",
 ) -> dict[str, Any]:
-    """Summarize TMDB/JustWatch global watch providers with Netflix US vs. Non-US breakdown."""
+    """Summarize TMDB/JustWatch global watch providers for Netflix, HBO/Max, Amazon Prime & all services."""
     home = (home_region or "US").strip().upper() or "US"
-    netflix_home = False
-    netflix_non_home: list[dict[str, Any]] = []
     home_flatrate: list[str] = []
     all_countries: list[dict[str, Any]] = []
+
+    svc_meta = (
+        ("netflix", "Netflix"),
+        ("hbo", "HBO / Max"),
+        ("prime", "Amazon Prime"),
+    )
+    svc_in_home: dict[str, bool] = {sid: False for sid, _ in svc_meta}
+    svc_non_home: dict[str, list[dict[str, Any]]] = {sid: [] for sid, _ in svc_meta}
+    svc_all: dict[str, list[dict[str, Any]]] = {sid: [] for sid, _ in svc_meta}
 
     for code_raw, entry in (raw_providers or {}).items():
         if not isinstance(entry, dict):
@@ -329,7 +356,7 @@ def summarize_global_streaming(
         if not isinstance(flatrate, list):
             flatrate = []
         provider_names: list[str] = []
-        has_netflix = False
+        matched_services: list[str] = []
         for prov in flatrate:
             if not isinstance(prov, dict):
                 continue
@@ -337,8 +364,9 @@ def summarize_global_streaming(
             pid = prov.get("provider_id")
             if pname and pname not in provider_names:
                 provider_names.append(pname)
-            if pid in _NETFLIX_PROVIDER_IDS or "netflix" in pname.lower():
-                has_netflix = True
+            sid = _match_streaming_service(pid, pname)
+            if sid and sid not in matched_services:
+                matched_services.append(sid)
 
         info = {
             "code": code,
@@ -346,35 +374,57 @@ def summarize_global_streaming(
             "flag": country_code_to_flag(code),
             "link": str(entry.get("link") or ""),
             "providers": provider_names,
-            "has_netflix": has_netflix,
+            "services": matched_services,
+            "has_netflix": "netflix" in matched_services,
+            "has_hbo": "hbo" in matched_services,
+            "has_prime": "prime" in matched_services,
         }
         if provider_names:
             all_countries.append(info)
         if code == home:
             home_flatrate = provider_names
-            netflix_home = has_netflix
-        elif has_netflix:
-            netflix_non_home.append(info)
+            for sid in matched_services:
+                svc_in_home[sid] = True
+                svc_all[sid].append(info)
+        else:
+            for sid in matched_services:
+                svc_non_home[sid].append(info)
+                svc_all[sid].append(info)
 
     priority_index = {c: idx for idx, c in enumerate(_PRIORITY_REGIONS)}
-    netflix_non_home.sort(key=lambda c: (priority_index.get(c["code"], 999), c["name"]))
+    for sid, _ in svc_meta:
+        svc_non_home[sid].sort(key=lambda c: (priority_index.get(c["code"], 999), c["name"]))
+        svc_all[sid].sort(key=lambda c: (0 if c["code"] == home else 1, priority_index.get(c["code"], 999), c["name"]))
     all_countries.sort(key=lambda c: (0 if c["code"] == home else 1, priority_index.get(c["code"], 999), c["name"]))
+
+    services_summary = {
+        sid: {
+            "id": sid,
+            "label": label,
+            "in_home": svc_in_home[sid],
+            "non_home_countries": svc_non_home[sid],
+            "all_countries": svc_all[sid],
+            "total_countries": len(svc_all[sid]),
+        }
+        for sid, label in svc_meta
+    }
 
     q = quote((title or "").strip())
     external_trackers = [
+        {"name": "JustWatch", "url": f"https://www.justwatch.com/us/search?q={q}" if q else "https://www.justwatch.com/"},
         {"name": "uNoGS", "url": f"https://unogs.com/search/{q}" if q else "https://unogs.com/"},
         {"name": "Flixtrackr", "url": f"https://flixtrackr.com/?s={q}" if q else "https://flixtrackr.com/"},
         {"name": "AroundTheStream", "url": f"https://aroundthestream.com/search?q={q}" if q else "https://aroundthestream.com/"},
-        {"name": "JustWatch", "url": f"https://www.justwatch.com/us/search?q={q}" if q else "https://www.justwatch.com/"},
     ]
 
     return {
         "home_region": home,
         "home_region_name": _COUNTRY_NAMES.get(home, home),
-        "netflix_in_home": netflix_home,
         "home_providers": home_flatrate,
-        "netflix_non_home_countries": netflix_non_home,
-        "netflix_total_countries": len(netflix_non_home) + (1 if netflix_home else 0),
+        "services": services_summary,
+        "netflix_in_home": svc_in_home["netflix"],
+        "netflix_non_home_countries": svc_non_home["netflix"],
+        "netflix_total_countries": len(svc_all["netflix"]),
         "all_countries": all_countries,
         "external_trackers": external_trackers,
     }

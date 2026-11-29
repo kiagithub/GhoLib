@@ -337,15 +337,24 @@ def test_global_streaming_netflix_non_us_summary():
         },
         "GB": {
             "link": "https://www.themoviedb.org/movie/129/watch?locale=GB",
-            "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+            "flatrate": [
+                {"provider_id": 8, "provider_name": "Netflix"},
+                {"provider_id": 9, "provider_name": "Amazon Prime Video"},
+            ],
         },
         "JP": {
             "link": "https://www.themoviedb.org/movie/129/watch?locale=JP",
-            "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+            "flatrate": [
+                {"provider_id": 8, "provider_name": "Netflix"},
+                {"provider_id": 384, "provider_name": "HBO Max"},
+            ],
         },
         "DE": {
             "link": "https://www.themoviedb.org/movie/129/watch?locale=DE",
-            "flatrate": [{"provider_id": 1796, "provider_name": "Netflix Standard with Ads"}],
+            "flatrate": [
+                {"provider_id": 1796, "provider_name": "Netflix Standard with Ads"},
+                {"provider_id": 119, "provider_name": "Amazon Prime Video"},
+            ],
         },
     }
     summary = summarize_global_streaming(raw, title="Spirited Away", home_region="US")
@@ -354,8 +363,26 @@ def test_global_streaming_netflix_non_us_summary():
     codes = [c["code"] for c in summary["netflix_non_home_countries"]]
     assert codes == ["GB", "DE", "JP"]
     assert summary["netflix_total_countries"] == 3
+
+    # Multi-service summary checks (Netflix, HBO / Max, Amazon Prime)
+    services = summary["services"]
+    assert services["netflix"]["in_home"] is False
+    assert services["netflix"]["total_countries"] == 3
+    assert services["hbo"]["in_home"] is True
+    assert [c["code"] for c in services["hbo"]["non_home_countries"]] == ["JP"]
+    assert services["hbo"]["total_countries"] == 2
+    assert services["prime"]["in_home"] is False
+    assert [c["code"] for c in services["prime"]["non_home_countries"]] == ["GB", "DE"]
+    assert services["prime"]["total_countries"] == 2
+
+    gb_entry = next(c for c in summary["all_countries"] if c["code"] == "GB")
+    assert gb_entry["has_netflix"] is True
+    assert gb_entry["has_prime"] is True
+    assert gb_entry["has_hbo"] is False
+    assert set(gb_entry["services"]) == {"netflix", "prime"}
+
     tracker_names = [t["name"] for t in summary["external_trackers"]]
-    assert tracker_names == ["uNoGS", "Flixtrackr", "AroundTheStream", "JustWatch"]
+    assert tracker_names == ["JustWatch", "uNoGS", "Flixtrackr", "AroundTheStream"]
 
 
 def test_estimate_pages_from_epub_and_txt(tmp_path):
