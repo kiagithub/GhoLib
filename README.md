@@ -1,6 +1,29 @@
-# GhoLib
+<p align="center">
+  <img src="frontend/public/brand/gholib-badge.png" alt="GhoLib Logo" width="220" />
+</p>
 
-**GhoLib** is a fast, modern, self-hosted personal library for **Calibre eBooks**, **physical books**, **movies**, and **Kindle USB / MTP sync** — powered by a React 19 + Vite + Tailwind CSS v4 SPA and a lean multi-threaded Flask/Gunicorn backend with Calibre CLI integration.
+<h1 align="center">GhoLib</h1>
+
+<p align="center">
+  <strong>A fast, modern, self-hosted personal library for Calibre eBooks, physical books, movies, and Kindle USB / MTP sync.</strong><br/>
+  Powered by React 19 + Vite + Tailwind CSS v4 and a lean multi-threaded Flask/Gunicorn backend with Calibre CLI integration.
+</p>
+
+---
+
+## Screenshots
+
+| Home Overview | Book Detail & Companion Reviews |
+| :---: | :---: |
+| ![GhoLib Home](docs/screenshots/home.webp) | ![GhoLib Book Detail](docs/screenshots/book-detail.webp) |
+
+| Movies Library | Kindle USB / MTP Sync |
+| :---: | :---: |
+| ![GhoLib Movies](docs/screenshots/movies.webp) | ![GhoLib Kindle USB](docs/screenshots/kindle.webp) |
+
+| Categorized Wishlist | GhoLib Sign In |
+| :---: | :---: |
+| ![GhoLib Wishlist](docs/screenshots/wishlist.webp) | ![GhoLib Login](docs/screenshots/login.webp) |
 
 ---
 
