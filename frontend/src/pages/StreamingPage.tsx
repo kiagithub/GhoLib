@@ -135,6 +135,7 @@ export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
   const [homeRegion, setHomeRegion] = useState("US");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<MultiHit[]>([]);
+  const [fuzzyMatched, setFuzzyMatched] = useState(false);
   const [selected, setSelected] = useState<MultiHit | null>(null);
   const [availability, setAvailability] = useState<AvailabilityResult | null>(null);
   const [loadingAvail, setLoadingAvail] = useState(false);
@@ -175,17 +176,19 @@ export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
     setError("");
     setAvailability(null);
     setSelected(null);
+    setFuzzyMatched(false);
     try {
-      const res = await apiGet<{ results: MultiHit[]; error?: string }>(
+      const res = await apiGet<{ results: MultiHit[]; fuzzy?: boolean; error?: string }>(
         `/api/v2/streaming/search?q=${encodeURIComponent(query.trim())}`
       );
       if (res.error) setError(res.error);
       const list = res.results || [];
       setResults(list);
+      setFuzzyMatched(Boolean(res.fuzzy));
       if (list.length > 0) {
         loadAvailability(list[0], homeRegion);
       } else if (!res.error) {
-        setError("No movies or TV shows matched your search.");
+        setError("No movies or TV shows matched your search, even with fuzzy matching. Try a shorter keyword.");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Search failed");
@@ -358,8 +361,15 @@ export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left: Matching Titles */}
           <div className="lg:col-span-4 rounded-2xl bg-[#162133]/90 border border-slate-700/60 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-700/60 text-xs font-bold text-slate-300 uppercase tracking-wider">
-              Matches ({results.length})
+            <div className="px-4 py-3 border-b border-slate-700/60 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                Matches ({results.length})
+              </span>
+              {fuzzyMatched && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                  Fuzzy Match
+                </span>
+              )}
             </div>
             <div className="divide-y divide-slate-800/80 max-h-[680px] overflow-y-auto">
               {results.map((hit) => {

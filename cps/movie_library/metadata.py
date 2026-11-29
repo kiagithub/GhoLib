@@ -4,7 +4,9 @@
 """TMDB metadata access. No network request is made without a configured key."""
 
 import os
+import re
 from datetime import datetime
+from difflib import SequenceMatcher
 from urllib.parse import urlparse
 
 import requests
@@ -174,18 +176,11 @@ class TMDBClient:
                 break
         return collected
 
-    def search_multi(self, query):
-        """Search both movies and TV shows via TMDB /search/multi."""
-        query = _text(query)
-        if not query:
-            raise MovieMetadataError("Enter a movie or TV show title to search.")
-        if len(query) > 200:
-            raise MovieMetadataError("Search query is too long.")
-        payload = self._get("search/multi", {"query": query, "include_adult": "false", "page": 1})
-        results = payload.get("results", [])
-        if not isinstance(results, list):
-            return []
+    @staticmethod
+    def _parse_multi_results(results):
         out = []
+        if not isinstance(results, list):
+            return out
         for item in results:
             if not isinstance(item, dict):
                 continue
@@ -193,6 +188,7 @@ class TMDBClient:
             if mtype not in ("movie", "tv") or not item.get("id"):
                 continue
             rating = item.get("vote_average")
+            pop = item.get("popularity")
             title = _text(item.get("title") if mtype == "movie" else item.get("name"), "Untitled")
             rel = _text(item.get("release_date") if mtype == "movie" else item.get("first_air_date"))
             out.append(
@@ -205,11 +201,130 @@ class TMDBClient:
                     "overview": _text(item.get("overview")),
                     "poster_url": _poster_url(item.get("poster_path")),
                     "tmdb_rating": round(float(rating), 1) if isinstance(rating, (int, float)) else None,
+                    "_popularity": float(pop) if isinstance(pop, (int, float)) else 0.0,
                 }
             )
-            if len(out) >= 15:
-                break
         return out
+
+    @staticmethod
+    def _fuzzy_candidate_queries(query):
+        """Generate forgiving fallback queries for typos, punctuation, extra words, or joined words."""
+        stop = {
+            "the", "a", "an", "of", "in", "on", "to", "for", "and", "or", "with", "at", "by",
+            "us", "uk", "tv", "show", "series", "movie", "film", "season",
+        }
+        seen = {query.lower().strip()}
+        candidates = []
+
+        def _add(cand):
+            c = re.sub(r"\s+", " ", (cand or "").strip())
+            if len(c) < 3:
+                return
+            key = c.lower()
+            if key not in seen:
+                seen.add(key)
+                candidates.append(c)
+
+        # 1. Strip trailing year like "(2014)" or "2014" and normalize punctuation
+        no_year = re.sub(r"\s*\(?\b(19|20)\d{2}\b\)?\s*$", "", query).strip()
+        cleaned = re.sub(r"[&]", " and ", no_year)
+        cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", cleaned)
+        _add(no_year)
+        _add(cleaned)
+
+        words = [w for w in re.findall(r"[a-zA-Z0-9]+", cleaned) if w]
+        sig_words = [w for w in words if w.lower() not in stop]
+
+        # 2. Multi-word reductions (handles extra words like "the office us" or typo in last word)
+        if len(words) >= 2:
+            _add(" ".join(words[:-1]))
+            _add(" ".join(words[1:]))
+        if sig_words and len(sig_words) < len(words):
+            _add(" ".join(sig_words))
+
+        # 3. Longest distinctive tokens & prefix truncations (handles typos like "interstelar" -> "interst")
+        ranked_tokens = sorted(sig_words or words, key=len, reverse=True)
+        for tok in ranked_tokens[:2]:
+            if len(tok) >= 4:
+                _add(tok)
+            if len(tok) >= 6:
+                _add(tok[: max(4, int(len(tok) * 0.65))])
+            if len(tok) >= 5:
+                _add(tok[:4])
+
+        return candidates[:5]
+
+    @staticmethod
+    def _fuzzy_rank_multi_results(query, items):
+        """Rank candidate TMDB results by fuzzy similarity to the user's query."""
+        norm_q = re.sub(r"[^a-z0-9]+", " ", query.lower()).strip()
+        compact_q = norm_q.replace(" ", "")
+        q_tokens = [t for t in norm_q.split() if len(t) >= 2]
+
+        def _score(item):
+            norm_t = re.sub(r"[^a-z0-9]+", " ", (item.get("title") or "").lower()).strip()
+            compact_t = norm_t.replace(" ", "")
+            seq = SequenceMatcher(None, norm_q, norm_t).ratio()
+            compact_seq = SequenceMatcher(None, compact_q, compact_t).ratio()
+            tok_hits = 0.0
+            if q_tokens:
+                t_tokens = norm_t.split()
+                for qt in q_tokens:
+                    best = max((SequenceMatcher(None, qt, tt).ratio() for tt in t_tokens), default=0.0)
+                    if qt in norm_t:
+                        best = max(best, 0.95)
+                    tok_hits += best
+                tok_hits /= len(q_tokens)
+            pop_bonus = min(float(item.get("_popularity") or 0.0), 100.0) / 1000.0
+            return max(seq, compact_seq) * 0.65 + tok_hits * 0.35 + pop_bonus
+
+        ranked = sorted(items, key=_score, reverse=True)
+        out = []
+        for item in ranked[:15]:
+            clean_item = dict(item)
+            clean_item.pop("_popularity", None)
+            out.append(clean_item)
+        return out
+
+    def search_multi_fuzzy(self, query):
+        """Search movies & TV shows via TMDB /search/multi with automatic fuzzy fallback on 0 hits."""
+        query = _text(query)
+        if not query:
+            raise MovieMetadataError("Enter a movie or TV show title to search.")
+        if len(query) > 200:
+            raise MovieMetadataError("Search query is too long.")
+
+        # Fast path: direct TMDB search
+        payload = self._get("search/multi", {"query": query, "include_adult": "false", "page": 1})
+        direct = self._parse_multi_results(payload.get("results", []))
+        if direct:
+            cleaned = []
+            for item in direct[:15]:
+                c = dict(item)
+                c.pop("_popularity", None)
+                cleaned.append(c)
+            return cleaned, False
+
+        # Fuzzy fallback: try cleaned, reduced, and prefix-truncated candidate queries
+        merged = {}
+        for cand in self._fuzzy_candidate_queries(query):
+            try:
+                cand_payload = self._get("search/multi", {"query": cand, "include_adult": "false", "page": 1})
+            except MovieMetadataError:
+                continue
+            for item in self._parse_multi_results(cand_payload.get("results", [])):
+                key = (item["media_type"], item["tmdb_id"])
+                if key not in merged:
+                    merged[key] = item
+
+        if not merged:
+            return [], False
+        return self._fuzzy_rank_multi_results(query, list(merged.values())), True
+
+    def search_multi(self, query):
+        """Search both movies and TV shows via TMDB /search/multi (with fuzzy fallback)."""
+        results, _fuzzy = self.search_multi_fuzzy(query)
+        return results
 
     def watch_providers(self, media_type, tmdb_id):
         """Fetch global per-country streaming availability (powered by JustWatch via TMDB)."""

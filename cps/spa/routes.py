@@ -2519,7 +2519,7 @@ def api_streaming_search():
     if not client.configured:
         return jsonify({"results": [], "error": "TMDB API key/token not configured in .env."}), 400
     try:
-        results = client.search_multi(q)
+        results, fuzzy = client.search_multi_fuzzy(q)
         for item in results:
             raw_poster = str(item.get("poster_url") or "").strip()
             item["poster_proxy_url"] = (
@@ -2527,7 +2527,7 @@ def api_streaming_search():
                 if raw_poster.startswith(("http://", "https://"))
                 else ""
             )
-        return jsonify({"results": results})
+        return jsonify({"results": results, "fuzzy": fuzzy})
     except Exception as exc:
         return jsonify({"results": [], "error": str(exc)}), 400
 

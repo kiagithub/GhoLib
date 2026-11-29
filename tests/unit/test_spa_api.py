@@ -405,6 +405,65 @@ def test_estimate_pages_from_epub_and_txt(tmp_path):
     assert pages2 == 2
 
 
+def test_tmdb_search_multi_fuzzy_fallback_recovers_from_typos(monkeypatch):
+    from cps.movie_library.metadata import TMDBClient
+
+    client = TMDBClient(api_key="test-key")
+
+    def fake_get(endpoint, params=None):
+        q = (params or {}).get("query", "").lower()
+        if q == "interstelar":
+            return {"results": []}
+        if q.startswith("inter"):
+            return {
+                "results": [
+                    {
+                        "id": 999,
+                        "media_type": "movie",
+                        "title": "Internal Affairs",
+                        "release_date": "1990-01-12",
+                        "vote_average": 6.4,
+                        "popularity": 12.0,
+                    },
+                    {
+                        "id": 157336,
+                        "media_type": "movie",
+                        "title": "Interstellar",
+                        "release_date": "2014-11-05",
+                        "vote_average": 8.4,
+                        "popularity": 95.0,
+                    },
+                ]
+            }
+        if q == "the office us":
+            return {"results": []}
+        if q in ("the office", "office"):
+            return {
+                "results": [
+                    {
+                        "id": 2316,
+                        "media_type": "tv",
+                        "name": "The Office",
+                        "first_air_date": "2005-03-24",
+                        "vote_average": 8.6,
+                        "popularity": 80.0,
+                    }
+                ]
+            }
+        return {"results": []}
+
+    monkeypatch.setattr(client, "_get", fake_get)
+
+    results, fuzzy = client.search_multi_fuzzy("interstelar")
+    assert fuzzy is True
+    assert results[0]["title"] == "Interstellar"
+
+    results2, fuzzy2 = client.search_multi_fuzzy("the office us")
+    assert fuzzy2 is True
+    assert results2[0]["title"] == "The Office"
+    assert results2[0]["media_type"] == "tv"
+
+
 
 
 
