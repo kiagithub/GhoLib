@@ -1,0 +1,5 @@
+{
+    "ingest_folder": "/gholib-ingest",
+    "calibre_library_dir": "/calibre-library",
+    "tmp_conversion_dir": "/config/.gholib_conversion_tmp"
+}

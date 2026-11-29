@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# GhoLib unified macOS launcher:
+#   - Auto-initializes .env + KINDLE_BRIDGE_TOKEN on first run
+#   - Ensures the macOS Kindle USB/MTP bridge LaunchAgent is installed & running
+#   - Ensures Docker (OrbStack / Docker Desktop) is running
+#   - Starts GhoLib via compose.gholib.yml and opens the web UI
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ENV_FILE="${REPO_ROOT}/.env"
+COMPOSE_FILE="${REPO_ROOT}/compose.gholib.yml"
+BRIDGE_PORT="${KINDLE_BRIDGE_PORT:-8084}"
+
+log() { printf "[GhoLib] %s\n" "$*"; }
+
+ensure_env() {
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    log "First run detected — creating ${ENV_FILE} from .env.example..."
+    cp "${REPO_ROOT}/.env.example" "${ENV_FILE}"
+  fi
+
+  # Ensure a non-empty KINDLE_BRIDGE_TOKEN exists in .env
+  local current_token
+  current_token="$(grep -E '^KINDLE_BRIDGE_TOKEN=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- || true)"
+  if [[ -z "${current_token}" || "${current_token}" == "change-me-to-a-long-random-token" ]]; then
+    local generated
+    generated="$(openssl rand -hex 24 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(24))')"
+    if grep -qE '^KINDLE_BRIDGE_TOKEN=' "${ENV_FILE}"; then
+      sed -i '' "s|^KINDLE_BRIDGE_TOKEN=.*|KINDLE_BRIDGE_TOKEN=${generated}|" "${ENV_FILE}"
+    else
+      printf "\nKINDLE_BRIDGE_TOKEN=%s\n" "${generated}" >> "${ENV_FILE}"
+    fi
+    log "Generated secure KINDLE_BRIDGE_TOKEN in .env"
+  fi
+
+  # shellcheck disable=SC1090
+  set -a && source "${ENV_FILE}" && set +a
+}
+
+ensure_bridge() {
+  if curl -fsS --max-time 2 "http://127.0.0.1:${BRIDGE_PORT}/health" >/dev/null 2>&1; then
+    log "Kindle USB/MTP bridge already running on port ${BRIDGE_PORT}."
+    return 0
+  fi
+
+  log "Installing & starting macOS Kindle USB/MTP bridge LaunchAgent..."
+  bash "${REPO_ROOT}/tools/kindle_bridge/install_launch_agent.sh"
+
+  for _ in {1..15}; do
+    if curl -fsS --max-time 2 "http://127.0.0.1:${BRIDGE_PORT}/health" >/dev/null 2>&1; then
+      log "Kindle bridge is online (http://127.0.0.1:${BRIDGE_PORT})."
+      return 0
+    fi
+    sleep 1
+  done
+  log "Warning: Kindle bridge did not respond on port ${BRIDGE_PORT} yet (continuing)."
+}
+
+ensure_docker() {
+  if docker info >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if [[ -d "/Applications/OrbStack.app" ]]; then
+    log "Starting OrbStack..."
+    open -a OrbStack
+  elif [[ -d "/Applications/Docker.app" ]]; then
+    log "Starting Docker Desktop..."
+    open -a Docker
+  else
+    log "Error: Docker Desktop or OrbStack is required on macOS."
+    exit 1
+  fi
+
+  log "Waiting for Docker engine..."
+  for _ in {1..45}; do
+    if docker info >/dev/null 2>&1; then
+      log "Docker engine is ready."
+      return 0
+    fi
+    sleep 1
+  done
+  log "Error: Docker engine did not become ready within 45 seconds."
+  exit 1
+}
+
+wait_and_open() {
+  local port="${LIBRARY_PORT:-8083}"
+  local url="http://localhost:${port}/app/"
+  log "Waiting for GhoLib at ${url}..."
+  for _ in {1..45}; do
+    if curl -fsSL --max-time 2 "http://127.0.0.1:${port}/" >/dev/null 2>&1; then
+      log "GhoLib is ready! Opening ${url}"
+      open "${url}"
+      return 0
+    fi
+    sleep 1
+  done
+  log "GhoLib container started — open ${url} in your browser."
+}
+
+cmd="${1:-start}"
+case "${cmd}" in
+  start)
+    ensure_env
+    ensure_bridge
+    ensure_docker
+    mkdir -p "${REPO_ROOT}/data/config" "${REPO_ROOT}/data/ingest" "${REPO_ROOT}/data/calibre-library"
+    log "Starting GhoLib container..."
+    if ! docker image inspect gholib:local >/dev/null 2>&1; then
+      docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --build --remove-orphans
+    else
+      docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --remove-orphans
+    fi
+    wait_and_open
+    ;;
+  rebuild)
+    ensure_env
+    ensure_bridge
+    ensure_docker
+    docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --build --remove-orphans
+    wait_and_open
+    ;;
+  stop)
+    ensure_env
+    docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" down
+    log "GhoLib stopped."
+    ;;
+  status)
+    ensure_env
+    printf "Kindle Bridge (127.0.0.1:%s): " "${BRIDGE_PORT}"
+    if curl -fsS --max-time 2 "http://127.0.0.1:${BRIDGE_PORT}/health" >/dev/null 2>&1; then
+      echo "ONLINE"
+    else
+      echo "OFFLINE"
+    fi
+    docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" ps
+    ;;
+  open)
+    ensure_env
+    open "http://localhost:${LIBRARY_PORT:-8083}/app/"
+    ;;
+  logs)
+    ensure_env
+    docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" logs -f
+    ;;
+  *)
+    echo "Usage: $(basename "$0") {start|rebuild|stop|status|open|logs}"
+    exit 1
+    ;;
+esac

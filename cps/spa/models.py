@@ -1,0 +1,117 @@
+# Calibre-Web Automated – fork of Calibre-Web
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""SQLAlchemy models for GhoLib reading/watching status and progress tracking."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import Column, DateTime, Float, Integer, String, Text, UniqueConstraint
+
+from ..ub import Base
+
+BOOK_STATUSES = ("unread", "reading", "finished", "dnf")
+MOVIE_STATUSES = ("unwatched", "watching", "watched")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class MediaStatus(Base):
+    """Per-item reading/watching status and progress percentage stored in app.db."""
+
+    __tablename__ = "media_status"
+    __table_args__ = (UniqueConstraint("media_kind", "item_id", name="uq_media_status_item"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_kind = Column(String(20), nullable=False, index=True)  # calibre | personal | movie
+    item_id = Column(Integer, nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="unread", index=True)
+    progress_pct = Column(Integer, nullable=False, default=0)
+    finished_at = Column(String(32), nullable=False, default="")
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+    def to_dict(self) -> dict:
+        return {
+            "media_kind": self.media_kind,
+            "item_id": int(self.item_id),
+            "status": self.status,
+            "progress_pct": int(self.progress_pct or 0),
+            "finished_at": self.finished_at or "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
+
+class MediaReview(Base):
+    """Per-user companion review (spoiler-free + spoiler-protected) for books and movies."""
+
+    __tablename__ = "media_review"
+    __table_args__ = (UniqueConstraint("user_id", "media_kind", "item_id", name="uq_media_review_user_item"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    user_name = Column(String(120), nullable=False, default="")
+    media_kind = Column(String(20), nullable=False, index=True)  # calibre | personal | movie
+    item_id = Column(Integer, nullable=False, index=True)
+    rating = Column(Float, nullable=True)  # 0.5 .. 5.0
+    verdict = Column(String(80), nullable=False, default="")
+    spoiler_free = Column(Text, nullable=False, default="")
+    spoiler_text = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+    def to_dict(self, *, current_user_id: int | None = None) -> dict:
+        return {
+            "id": int(self.id),
+            "user_id": int(self.user_id),
+            "user_name": self.user_name or "Reader",
+            "is_mine": current_user_id is not None and int(self.user_id) == int(current_user_id),
+            "media_kind": self.media_kind,
+            "item_id": int(self.item_id),
+            "rating": float(self.rating) if self.rating is not None else None,
+            "verdict": self.verdict or "",
+            "spoiler_free": self.spoiler_free or "",
+            "spoiler_text": self.spoiler_text or "",
+            "has_spoilers": bool((self.spoiler_text or "").strip()),
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
+
+class CommunityReview(Base):
+    """Cached community reviews downloaded from TMDB / book providers, classified into spoiler-free vs spoiler."""
+
+    __tablename__ = "community_review"
+    __table_args__ = (
+        UniqueConstraint("media_kind", "item_id", "source", "external_id", name="uq_community_review_ext"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_kind = Column(String(20), nullable=False, index=True)  # calibre | personal | movie
+    item_id = Column(Integer, nullable=False, index=True)
+    source = Column(String(40), nullable=False, default="TMDB")
+    external_id = Column(String(120), nullable=False, default="")
+    author = Column(String(160), nullable=False, default="")
+    rating = Column(Float, nullable=True)  # 0.5 .. 5.0
+    is_spoiler = Column(Integer, nullable=False, default=0)  # 0 = spoiler-free, 1 = contains spoilers
+    content = Column(Text, nullable=False, default="")
+    url = Column(String(1000), nullable=False, default="")
+    published_at = Column(String(32), nullable=False, default="")
+    fetched_at = Column(DateTime, nullable=False, default=_utc_now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": int(self.id),
+            "media_kind": self.media_kind,
+            "item_id": int(self.item_id),
+            "source": self.source or "TMDB",
+            "external_id": self.external_id or "",
+            "author": self.author or "Reviewer",
+            "rating": float(self.rating) if self.rating is not None else None,
+            "is_spoiler": bool(self.is_spoiler),
+            "content": self.content or "",
+            "url": self.url or "",
+            "published_at": self.published_at or "",
+        }

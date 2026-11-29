@@ -1,0 +1,126 @@
+/* Truncates a books description if if spans more than 8 lines */
+dd.meta_description {
+    display: -webkit-box;
+    -webkit-line-clamp: 15;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+body.admin h2 {
+    font-size: 28px !important;
+    font-weight: bold !important;
+    margin-bottom: 30px !important;
+}
+
+/* Fix z-index issues with specific elements that show through modals */
+body.modal-open .book-meta > .author > a:first-of-type:before,
+body.modal-open div.tags > p > span.glyphicon.glyphicon-tags,
+body.modal-open #remove-from-shelves + .identifiers,
+body.modal-open #remove-from-shelves + .languages, 
+body.modal-open #remove-from-shelves + .publishers,
+body.modal-open #remove-from-shelves + .publishing-date,
+body.modal-open #remove-from-shelves + .tags {
+    z-index: -1 !important;
+}
+/* Dim and indicate globally disabled metadata providers in modal */
+.provider-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.provider-disabled .glyphicon-ok {
+  display: none;
+}
+
+/* Target only specific selectpicker dropdowns (Tags and other form elements) */
+
+/* #include_serie + .btn-group .dropdown-menu,
+#exclude_serie + .btn-group .dropdown-menu,
+#include_shelf + .btn-group .dropdown-menu,
+#exclude_shelf + .btn-group .dropdown-menu,
+#include_language + .btn-group .dropdown-menu,
+#exclude_language + .btn-group .dropdown-menu,
+#include_extension + .btn-group .dropdown-menu,
+#exclude_extension + .btn-group .dropdown-menu, */
+#include_tag + .btn-group .dropdown-menu,
+#exclude_tag + .btn-group .dropdown-menu {
+    max-width: 40vw;
+}
+
+/* Compact, keyboard-native library navigation groups. */
+.navigation .nav-group > details {
+    margin: 0;
+}
+
+.navigation .nav-group summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.navigation .nav-group summary::-webkit-details-marker {
+    display: none;
+}
+
+.navigation .nav-group summary::after {
+    content: "▸";
+    margin-left: 0;
+    transition: transform .15s ease;
+}
+
+.navigation .nav-group details[open] > summary::after {
+    transform: rotate(90deg);
+}
+
+.navigation .nav-group summary:hover,
+.navigation .nav-group summary:focus-visible,
+.navigation .nav-group summary.active {
+    background: rgba(127, 127, 127, .12);
+}
+
+.navigation .nav-group summary:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
+.navigation .nav-group summary .glyphicon {
+    top: 0;
+}
+
+.navigation .nav-group-count {
+    margin-left: auto;
+    color: inherit;
+    font-size: 12px;
+    opacity: .7;
+}
+
+.navigation .nav-group details > ul {
+    margin: 2px 0 8px 12px;
+}
+
+@media (max-width: 767px) {
+    .navigation .nav-group summary {
+        min-height: 44px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .navigation .nav-group summary::after {
+        transition: none;
+    }
+}
+
+/* Never remove keyboard focus without a visible replacement. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+    outline: 2px solid var(--color-secondary, #cc7b19);
+    outline-offset: 3px;
+}

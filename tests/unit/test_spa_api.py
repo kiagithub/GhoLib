@@ -1,0 +1,329 @@
+# Calibre-Web Automated – fork of Calibre-Web
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import time
+
+import pytest
+from PIL import Image
+
+from cps.spa.jobs import AsyncJobQueue
+from cps.spa.thumbnails import get_or_build_webp_thumbnail
+
+
+@pytest.mark.unit
+def test_async_job_queue_runs_and_records_completion():
+    queue = AsyncJobQueue(max_workers=1)
+    job = queue.submit(
+        kind="import",
+        title="Dune",
+        fn=lambda: {"book_id": 42, "message": "Imported Dune"},
+    )
+    assert job["kind"] == "import"
+    assert job["title"] == "Dune"
+
+    deadline = time.monotonic() + 3.0
+    final = None
+    while time.monotonic() < deadline:
+        final = queue.get_job(job["id"])
+        if final and final["status"] in ("done", "error"):
+            break
+        time.sleep(0.02)
+
+    assert final is not None
+    assert final["status"] == "done"
+    assert final["result"]["book_id"] == 42
+    assert final["message"] == "Imported Dune"
+
+
+@pytest.mark.unit
+def test_webp_thumbnail_cache_creates_and_reuses_webp(tmp_path, monkeypatch):
+    from cps import ub
+
+    monkeypatch.setattr(ub, "app_DB_path", str(tmp_path / "app.db"))
+    src = tmp_path / "cover.jpg"
+    img = Image.new("RGB", (600, 900), color=(30, 80, 140))
+    img.save(src, format="JPEG")
+
+    first = get_or_build_webp_thumbnail(src)
+    assert first is not None
+    data1, mime1 = first
+    assert mime1 == "image/webp"
+    assert data1[:4] == b"RIFF" and data1[8:12] == b"WEBP"
+
+    # Second call hits cached file
+    second = get_or_build_webp_thumbnail(src)
+    assert second == first
+
+
+@pytest.mark.unit
+def test_sanitize_description_html_strips_xss():
+    from cps.spa.routes import sanitize_description_html
+
+    dirty = '<p>Great book!</p><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:evil()">click</a><a href="https://example.com">safe</a>'
+    cleaned = sanitize_description_html(dirty)
+    assert "<script>" not in cleaned
+    assert "onerror" not in cleaned
+    assert "javascript:" not in cleaned
+    assert "<p>Great book!</p>" in cleaned
+    assert 'href="https://example.com"' in cleaned
+
+
+@pytest.mark.unit
+def test_edition_grouping_books_and_movies():
+    from cps.spa.service import group_book_editions, group_movie_editions
+
+    books = [
+        {"id": 1, "source": "calibre", "media_type": "ebook", "title": "Dune", "authors": ["Frank Herbert"], "formats": ["EPUB"], "has_cover": True, "on_kindle": False, "rating": 4.5, "location": ""},
+        {"id": 2, "source": "personal", "media_type": "physical", "title": "Dune: Deluxe Edition", "authors": ["Frank Herbert"], "formats": ["Physical"], "has_cover": False, "on_kindle": False, "rating": None, "location": "Shelf A"},
+        {"id": 3, "source": "personal", "media_type": "kindle", "title": "Dune", "authors": ["Frank Herbert"], "formats": ["Kindle"], "has_cover": False, "on_kindle": True, "rating": None, "location": ""},
+    ]
+    grouped = group_book_editions(books)
+    assert len(grouped) == 1
+    assert grouped[0]["edition_count"] == 3
+    assert grouped[0]["formats"] == ["EPUB", "Physical", "Kindle"]
+    assert grouped[0]["on_kindle"] is True
+
+    movies = [
+        {"id": 1, "title": "Arrival", "release_year": "2016", "media_format": "Blu-ray", "has_poster": True, "location": "Rack 1"},
+        {"id": 2, "title": "Arrival", "release_year": "2016", "media_format": "4K UHD", "has_poster": True, "location": "Rack 2"},
+    ]
+    m_grouped = group_movie_editions(movies)
+    assert len(m_grouped) == 1
+    assert m_grouped[0]["edition_count"] == 2
+    assert set(m_grouped[0]["all_formats"]) == {"Blu-ray", "4K UHD"}
+
+
+@pytest.mark.unit
+def test_companion_deep_links_for_movies_and_books(monkeypatch):
+    from cps.spa.service import companion_deep_links
+
+    monkeypatch.setenv("PLEX_URL", "http://plex.local:32400")
+    monkeypatch.setenv("JELLYFIN_URL", "https://jelly.example.com")
+    monkeypatch.setenv("AUDIOBOOKSHELF_URL", "http://abs.local:13378")
+
+    movie_links = companion_deep_links(title="Dune Part Two", kind="movie")
+    assert [l["name"] for l in movie_links] == ["Plex", "Jellyfin"]
+    assert "Dune%20Part%20Two" in movie_links[0]["url"]
+
+    book_links = companion_deep_links(title="Project Hail Mary", kind="book")
+    assert [l["name"] for l in book_links] == ["Audiobookshelf"]
+    assert "Project%20Hail%20Mary" in book_links[0]["url"]
+
+
+@pytest.mark.unit
+def test_media_status_model_roundtrip():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from cps import ub
+    from cps.spa.models import MediaStatus
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    ub.Base.metadata.create_all(engine)
+    sess = sessionmaker(bind=engine)()
+    try:
+        rec = MediaStatus(media_kind="calibre", item_id=10, status="reading", progress_pct=45)
+        sess.add(rec)
+        sess.commit()
+        fetched = sess.query(MediaStatus).filter_by(media_kind="calibre", item_id=10).first()
+        assert fetched is not None
+        assert fetched.to_dict()["status"] == "reading"
+        assert fetched.to_dict()["progress_pct"] == 45
+    finally:
+        sess.close()
+        engine.dispose()
+
+
+def test_kindle_metadata_prioritization_and_candidate_opf(tmp_path):
+    from types import SimpleNamespace
+    from cps.kindle_usb.service import (
+        _score_metadata_record,
+        build_opf_and_cover_from_candidate,
+    )
+
+    amazon_first = SimpleNamespace(
+        title="Founding Brothers",
+        authors=["Joseph J. Ellis"],
+        source=SimpleNamespace(id="amazon", description="Amazon Books"),
+        identifiers={"amazon": "B000FBJF32"},
+        cover="https://example.com/amazon.jpg",
+        publishedDate="",
+        tags=[],
+        description="Pulitzer Prize winner.",
+        publisher="",
+        url="https://www.amazon.com/dp/B000FBJF32",
+    )
+    google_match = SimpleNamespace(
+        title="Founding Brothers",
+        authors=["Joseph J. Ellis"],
+        source=SimpleNamespace(id="google", description="Google Books"),
+        identifiers={"isbn": "9780375705243"},
+        cover="https://example.com/google.jpg",
+        publishedDate="2002-02-05",
+        tags=["History"],
+        description="Pulitzer Prize winner.",
+        publisher="Vintage",
+        url="https://books.google.com/books?id=123",
+    )
+
+    s_amazon = _score_metadata_record(amazon_first, "Founding Brothers", ["Joseph J. Ellis"], provider_rank=0)
+    s_google = _score_metadata_record(google_match, "Founding Brothers", ["Joseph J. Ellis"], provider_rank=0)
+    assert s_amazon > s_google
+
+    s_amazon_asin = _score_metadata_record(
+        amazon_first, "Founding Brothers", ["Joseph J. Ellis"], asin="B000FBJF32", provider_rank=0
+    )
+    assert s_amazon_asin > s_amazon + 100
+
+    opf_path, cover_path, resolved_title = build_opf_and_cover_from_candidate(
+        {
+            "title": "Founding Brothers (Vintage Edition)",
+            "authors": ["Joseph J. Ellis"],
+            "publisher": "Vintage",
+            "publishedDate": "2002-02-05",
+            "description": "A vivid portrait of the founding generation.",
+            "tags": ["History", "Biography"],
+            "identifiers": {"amazon": "B000FBJF32"},
+            "cover": "",
+        },
+        fallback_title="Founding Brothers",
+        fallback_authors=["Joseph J. Ellis"],
+        asin="B000FBJF32",
+        dest_dir=tmp_path,
+    )
+    assert opf_path.is_file()
+    assert cover_path is None
+    assert resolved_title == "Founding Brothers (Vintage Edition)"
+    opf_text = opf_path.read_text(encoding="utf-8")
+    assert "Founding Brothers (Vintage Edition)" in opf_text
+    assert "B000FBJF32" in opf_text
+
+
+def test_unrelated_book_title_is_rejected_for_house_of_government():
+    from types import SimpleNamespace
+    from cps.kindle_usb.service import (
+        _score_metadata_record,
+        _short_meaningful_query,
+        _title_similarity,
+    )
+
+    want = "The House of Government A Saga of the Russian Revolution"
+    assert _short_meaningful_query(want) == "The House of Government A Saga"
+
+    unrelated_mao = SimpleNamespace(
+        title="Mao",
+        authors=["Jung Chang"],
+        source=SimpleNamespace(id="amazon", description="Amazon Books"),
+        identifiers={"amazon": "B999999999"},
+        cover="https://example.com/mao.jpg",
+        publishedDate="2005-01-01",
+        tags=["History"],
+        description="Biography of Mao.",
+        publisher="Knopf",
+        url="https://www.amazon.com/dp/B999999999",
+    )
+    real_match = SimpleNamespace(
+        title="The House of Government: A Saga of the Russian Revolution",
+        authors=["Yuri Slezkine"],
+        source=SimpleNamespace(id="google", description="Google Books"),
+        identifiers={"isbn": "9780691176949"},
+        cover="https://example.com/house.jpg",
+        publishedDate="2017-08-07",
+        tags=["History"],
+        description="A saga of the Russian Revolution.",
+        publisher="Princeton University Press",
+        url="https://books.google.com/books?id=house",
+    )
+
+    assert _title_similarity(want, "Mao") == 0.0
+    assert _score_metadata_record(unrelated_mao, want, ["Yuri Slezkine"], provider_rank=0) < 0
+    assert _score_metadata_record(real_match, want, ["Yuri Slezkine"], provider_rank=0) > 60
+
+
+def test_cover_proxy_allowlist_blocks_ssrf():
+    from cps.spa.routes import _is_allowed_cover_url
+
+    assert _is_allowed_cover_url("https://m.media-amazon.com/images/I/51abc.jpg")
+    assert _is_allowed_cover_url("http://books.google.com/books/content?id=123")
+    assert _is_allowed_cover_url("https://covers.openlibrary.org/b/isbn/9780691176949-L.jpg")
+    assert not _is_allowed_cover_url("http://127.0.0.1:8083/admin")
+    assert not _is_allowed_cover_url("http://169.254.169.254/latest/meta-data/")
+    assert not _is_allowed_cover_url("file:///etc/passwd")
+    assert not _is_allowed_cover_url("https://evil-media-amazon.com/steal.jpg")
+
+
+def test_media_review_model_roundtrip(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from cps.spa.models import MediaReview
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'reviews.db'}")
+    MediaReview.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    try:
+        rev = MediaReview(
+            user_id=1,
+            user_name="kia",
+            media_kind="movie",
+            item_id=7,
+            rating=4.5,
+            verdict="Masterpiece",
+            spoiler_free="Atmospheric sci-fi with incredible sound design.",
+            spoiler_text="The final twist completely reframes Act 1.",
+        )
+        session.add(rev)
+        session.commit()
+
+        loaded = session.query(MediaReview).filter_by(media_kind="movie", item_id=7).first()
+        assert loaded is not None
+        d = loaded.to_dict(current_user_id=1)
+        assert d["is_mine"] is True
+        assert d["rating"] == 4.5
+        assert d["verdict"] == "Masterpiece"
+        assert d["has_spoilers"] is True
+        assert "incredible sound design" in d["spoiler_free"]
+        assert "final twist" in d["spoiler_text"]
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_community_review_spoiler_classification_and_ranking():
+    from cps.spa.service import classify_review_spoiler, select_best_community_reviews
+
+    assert not classify_review_spoiler("Gorgeous cinematography and a stellar score throughout.")
+    assert classify_review_spoiler("Warning: major plot twist in the third act completely changes the ending.")
+
+    sf, sp = select_best_community_reviews(
+        [
+            {
+                "external_id": "1",
+                "author": "Alice",
+                "rating": 4.5,
+                "content": "A brilliantly paced sci-fi drama with unforgettable visuals and acting from start to finish.",
+            },
+            {
+                "external_id": "2",
+                "author": "Bob",
+                "rating": 5.0,
+                "content": "Spoilers ahead: when the protagonist dies at the end, the entire story clicks into place.",
+            },
+            {
+                "external_id": "3",
+                "author": "Short",
+                "rating": None,
+                "content": "Good.",
+            },
+        ]
+    )
+    assert len(sf) == 1 and sf[0]["author"] == "Alice"
+    assert len(sp) == 1 and sp[0]["author"] == "Bob"
+
+
+
+
+

@@ -1,0 +1,126 @@
+name: GhoLib CI
+
+on:
+  push:
+    branches: [main, kia-revamp, "release/**"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, kia-revamp, "release/**"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: gholib-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend Build & Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  backend-tests:
+    name: Backend Unit Tests & Shell Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest requests-mock
+      - name: Run unit test suite
+        env:
+          PYTHONPATH: .:scripts
+        run: |
+          pytest \
+            tests/unit/test_spa_api.py \
+            tests/unit/test_kindle_usb.py \
+            tests/unit/test_kindle_highlights.py \
+            tests/unit/test_route_auth.py \
+            tests/unit/test_env_example.py \
+            tests/unit/test_dockerfile_healthcheck.py \
+            -v
+      - name: Validate shell scripts
+        run: |
+          bash -n macos/gholib
+          bash -n macos/build_mac_app.sh
+          bash -n scripts/setup-gholib.sh
+          bash -n root/etc/s6-overlay/s6-rc.d/gholib-init/run
+          bash -n root/etc/s6-overlay/s6-rc.d/svc-gholib/run
+
+  docker:
+    name: Docker Build & Security Scan
+    needs: [frontend, backend-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build GhoLib image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: gholib:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: gholib:ci
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+  release-image:
+    name: Publish Multi-Arch Image to GHCR (Tags)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/gholib
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - name: Build and push linux/amd64 + linux/arm64
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,40 @@
+---
+services:
+  gholib:
+    build:
+      context: .
+    image: gholib:local
+    container_name: gholib
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-America/Los_Angeles}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      TMDB_READ_ACCESS_TOKEN: ${TMDB_READ_ACCESS_TOKEN:-}
+      TMDB_LANGUAGE: ${TMDB_LANGUAGE:-en-US}
+      NETWORK_SHARE_MODE: ${NETWORK_SHARE_MODE:-false}
+      AUDIOBOOKSHELF_URL: ${AUDIOBOOKSHELF_URL:-}
+      AUDIOBOOKSHELF_CHECK_ENABLED: ${AUDIOBOOKSHELF_CHECK_ENABLED:-false}
+      AUDIOBOOKSHELF_TOKEN: ${AUDIOBOOKSHELF_TOKEN:-}
+      AUDIOBOOKSHELF_LIBRARY_IDS: ${AUDIOBOOKSHELF_LIBRARY_IDS:-}
+      PLEX_URL: ${PLEX_URL:-}
+      JELLYFIN_URL: ${JELLYFIN_URL:-}
+      GRIMMORY_URL: ${GRIMMORY_URL:-}
+      KINDLE_BRIDGE_URL: ${KINDLE_BRIDGE_URL:-http://host.docker.internal:8084}
+      KINDLE_BRIDGE_TOKEN: ${KINDLE_BRIDGE_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${GHOLIB_DATA_DIR:-./data}/config:/config
+      - ${GHOLIB_DATA_DIR:-./data}/ingest:/gholib-ingest
+      - ${GHOLIB_DATA_DIR:-./data}/calibre-library:/calibre-library
+    ports:
+      - "${LIBRARY_BIND_HOST:-0.0.0.0}:${LIBRARY_PORT:-8083}:8083"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped

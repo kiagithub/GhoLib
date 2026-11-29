@@ -1,0 +1,19 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+
+export CALIBRE_DBPATH=/config
+export PYTHONPATH=/app/gholib:/app/gholib/scripts
+
+exec \
+    s6-notifyoncheck -d -n 300 -w 1000 -c "nc -z localhost ${GHOLIB_PORT:-8083}" \
+        s6-setuidgid abc \
+        /lsiopy/bin/gunicorn \
+            --chdir /app/gholib \
+            --bind "0.0.0.0:${GHOLIB_PORT:-8083}" \
+            --workers 1 \
+            --threads 8 \
+            --worker-class gthread \
+            --timeout 180 \
+            --graceful-timeout 30 \
+            --keep-alive 5 \
+            cps.wsgi:application
