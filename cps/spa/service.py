@@ -285,3 +285,96 @@ def select_best_community_reviews(
     spoiler_free.sort(key=_quality_score, reverse=True)
     spoilers.sort(key=_quality_score, reverse=True)
     return spoiler_free[:max_per_bucket], spoilers[:max_per_bucket]
+
+
+_COUNTRY_NAMES: dict[str, str] = {
+    "US": "United States", "GB": "United Kingdom", "CA": "Canada", "DE": "Germany", "FR": "France",
+    "JP": "Japan", "KR": "South Korea", "AU": "Australia", "NZ": "New Zealand", "NL": "Netherlands",
+    "ES": "Spain", "IT": "Italy", "BR": "Brazil", "MX": "Mexico", "IN": "India", "SG": "Singapore",
+    "SE": "Sweden", "NO": "Norway", "DK": "Denmark", "FI": "Finland", "CH": "Switzerland", "AT": "Austria",
+    "BE": "Belgium", "IE": "Ireland", "PL": "Poland", "PT": "Portugal", "CZ": "Czechia", "HU": "Hungary",
+    "RO": "Romania", "GR": "Greece", "TR": "Turkey", "ZA": "South Africa", "AR": "Argentina", "CL": "Chile",
+    "CO": "Colombia", "HK": "Hong Kong", "TW": "Taiwan", "TH": "Thailand", "PH": "Philippines",
+    "MY": "Malaysia", "ID": "Indonesia", "IL": "Israel", "AE": "UAE", "SA": "Saudi Arabia", "UA": "Ukraine",
+}
+_PRIORITY_REGIONS = ("GB", "CA", "DE", "FR", "JP", "KR", "AU", "NL", "ES", "IT", "CH", "SE", "BR", "MX", "IN", "SG", "IE")
+_NETFLIX_PROVIDER_IDS = frozenset({8, 175, 1796})
+
+
+def country_code_to_flag(code: str) -> str:
+    c = (code or "").strip().upper()
+    if len(c) != 2 or not c.isalpha():
+        return ""
+    return chr(0x1F1E6 + ord(c[0]) - ord("A")) + chr(0x1F1E6 + ord(c[1]) - ord("A"))
+
+
+def summarize_global_streaming(
+    raw_providers: dict[str, Any],
+    *,
+    title: str = "",
+    home_region: str = "US",
+) -> dict[str, Any]:
+    """Summarize TMDB/JustWatch global watch providers with Netflix US vs. Non-US breakdown."""
+    home = (home_region or "US").strip().upper() or "US"
+    netflix_home = False
+    netflix_non_home: list[dict[str, Any]] = []
+    home_flatrate: list[str] = []
+    all_countries: list[dict[str, Any]] = []
+
+    for code_raw, entry in (raw_providers or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        code = str(code_raw).strip().upper()
+        flatrate = entry.get("flatrate") or []
+        if not isinstance(flatrate, list):
+            flatrate = []
+        provider_names: list[str] = []
+        has_netflix = False
+        for prov in flatrate:
+            if not isinstance(prov, dict):
+                continue
+            pname = str(prov.get("provider_name") or "").strip()
+            pid = prov.get("provider_id")
+            if pname and pname not in provider_names:
+                provider_names.append(pname)
+            if pid in _NETFLIX_PROVIDER_IDS or "netflix" in pname.lower():
+                has_netflix = True
+
+        info = {
+            "code": code,
+            "name": _COUNTRY_NAMES.get(code, code),
+            "flag": country_code_to_flag(code),
+            "link": str(entry.get("link") or ""),
+            "providers": provider_names,
+            "has_netflix": has_netflix,
+        }
+        if provider_names:
+            all_countries.append(info)
+        if code == home:
+            home_flatrate = provider_names
+            netflix_home = has_netflix
+        elif has_netflix:
+            netflix_non_home.append(info)
+
+    priority_index = {c: idx for idx, c in enumerate(_PRIORITY_REGIONS)}
+    netflix_non_home.sort(key=lambda c: (priority_index.get(c["code"], 999), c["name"]))
+    all_countries.sort(key=lambda c: (0 if c["code"] == home else 1, priority_index.get(c["code"], 999), c["name"]))
+
+    q = quote((title or "").strip())
+    external_trackers = [
+        {"name": "uNoGS", "url": f"https://unogs.com/search/{q}" if q else "https://unogs.com/"},
+        {"name": "Flixtrackr", "url": f"https://flixtrackr.com/?s={q}" if q else "https://flixtrackr.com/"},
+        {"name": "AroundTheStream", "url": f"https://aroundthestream.com/search?q={q}" if q else "https://aroundthestream.com/"},
+        {"name": "JustWatch", "url": f"https://www.justwatch.com/us/search?q={q}" if q else "https://www.justwatch.com/"},
+    ]
+
+    return {
+        "home_region": home,
+        "home_region_name": _COUNTRY_NAMES.get(home, home),
+        "netflix_in_home": netflix_home,
+        "home_providers": home_flatrate,
+        "netflix_non_home_countries": netflix_non_home,
+        "netflix_total_countries": len(netflix_non_home) + (1 if netflix_home else 0),
+        "all_countries": all_countries,
+        "external_trackers": external_trackers,
+    }

@@ -324,6 +324,41 @@ def test_community_review_spoiler_classification_and_ranking():
     assert len(sp) == 1 and sp[0]["author"] == "Bob"
 
 
+def test_global_streaming_netflix_non_us_summary():
+    from cps.spa.service import country_code_to_flag, summarize_global_streaming
+
+    assert country_code_to_flag("GB") == "🇬🇧"
+    assert country_code_to_flag("JP") == "🇯🇵"
+
+    raw = {
+        "US": {
+            "link": "https://www.themoviedb.org/movie/129/watch?locale=US",
+            "flatrate": [{"provider_id": 1899, "provider_name": "Max"}],
+        },
+        "GB": {
+            "link": "https://www.themoviedb.org/movie/129/watch?locale=GB",
+            "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+        },
+        "JP": {
+            "link": "https://www.themoviedb.org/movie/129/watch?locale=JP",
+            "flatrate": [{"provider_id": 8, "provider_name": "Netflix"}],
+        },
+        "DE": {
+            "link": "https://www.themoviedb.org/movie/129/watch?locale=DE",
+            "flatrate": [{"provider_id": 1796, "provider_name": "Netflix Standard with Ads"}],
+        },
+    }
+    summary = summarize_global_streaming(raw, title="Spirited Away", home_region="US")
+    assert summary["netflix_in_home"] is False
+    assert summary["home_providers"] == ["Max"]
+    codes = [c["code"] for c in summary["netflix_non_home_countries"]]
+    assert codes == ["GB", "DE", "JP"]
+    assert summary["netflix_total_countries"] == 3
+    tracker_names = [t["name"] for t in summary["external_trackers"]]
+    assert tracker_names == ["uNoGS", "Flixtrackr", "AroundTheStream", "JustWatch"]
+
+
+
 
 
 

@@ -3,6 +3,7 @@ import {
   Bookmark,
   ExternalLink,
   Film,
+  Globe,
   Home,
   Library,
   Loader2,
@@ -108,6 +109,12 @@ export function Layout({
             <span className="truncate">Movies</span>
           </span>
           {me && <span className="text-xs text-slate-400 tabular-nums shrink-0">{me.counts.movies}</span>}
+        </NavLink>
+        <NavLink to="/streaming" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
+          <span className="inline-flex items-center gap-2.5 min-w-0">
+            <Globe className="w-4 h-4 shrink-0" />
+            <span className="truncate">Streaming</span>
+          </span>
         </NavLink>
         <NavLink to="/kindle" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
           <span className="inline-flex items-center gap-2.5 min-w-0">

@@ -174,6 +174,57 @@ class TMDBClient:
                 break
         return collected
 
+    def search_multi(self, query):
+        """Search both movies and TV shows via TMDB /search/multi."""
+        query = _text(query)
+        if not query:
+            raise MovieMetadataError("Enter a movie or TV show title to search.")
+        if len(query) > 200:
+            raise MovieMetadataError("Search query is too long.")
+        payload = self._get("search/multi", {"query": query, "include_adult": "false", "page": 1})
+        results = payload.get("results", [])
+        if not isinstance(results, list):
+            return []
+        out = []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            mtype = item.get("media_type")
+            if mtype not in ("movie", "tv") or not item.get("id"):
+                continue
+            rating = item.get("vote_average")
+            title = _text(item.get("title") if mtype == "movie" else item.get("name"), "Untitled")
+            rel = _text(item.get("release_date") if mtype == "movie" else item.get("first_air_date"))
+            out.append(
+                {
+                    "tmdb_id": int(item["id"]),
+                    "media_type": mtype,
+                    "title": title,
+                    "release_date": rel,
+                    "year": rel[:4],
+                    "overview": _text(item.get("overview")),
+                    "poster_url": _poster_url(item.get("poster_path")),
+                    "tmdb_rating": round(float(rating), 1) if isinstance(rating, (int, float)) else None,
+                }
+            )
+            if len(out) >= 15:
+                break
+        return out
+
+    def watch_providers(self, media_type, tmdb_id):
+        """Fetch global per-country streaming availability (powered by JustWatch via TMDB)."""
+        if media_type not in ("movie", "tv"):
+            raise MovieMetadataError("Media type must be 'movie' or 'tv'.")
+        try:
+            tmdb_id = int(tmdb_id)
+        except (TypeError, ValueError) as exc:
+            raise MovieMetadataError("Invalid TMDB ID.") from exc
+        if tmdb_id <= 0:
+            raise MovieMetadataError("Invalid TMDB ID.")
+        payload = self._get(f"{media_type}/{tmdb_id}/watch/providers", {})
+        results = payload.get("results", {})
+        return results if isinstance(results, dict) else {}
+
     def details(self, tmdb_id):
         try:
             tmdb_id = int(tmdb_id)

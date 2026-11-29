@@ -55,6 +55,7 @@ from .service import (
     list_calibre_book_metadata_candidates,
     refresh_calibre_book_metadata,
     select_best_community_reviews,
+    summarize_global_streaming,
     work_group_key,
 )
 from .thumbnails import get_or_build_webp_thumbnail
@@ -2473,3 +2474,49 @@ def api_community_reviews_fetch(kind: str, item_id: int):
             "external_links": _review_external_links(kind, title, tmdb_id),
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Global Streaming / Netflix Availability Explorer (TMDB + JustWatch Data)
+# ---------------------------------------------------------------------------
+
+
+@spa.route("/api/v2/streaming/search", methods=["GET"])
+@user_login_required
+def api_streaming_search():
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"results": []})
+    client = TMDBClient()
+    if not client.configured:
+        return jsonify({"results": [], "error": "TMDB API key/token not configured in .env."}), 400
+    try:
+        results = client.search_multi(q)
+        for item in results:
+            raw_poster = str(item.get("poster_url") or "").strip()
+            item["poster_proxy_url"] = (
+                f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
+                if raw_poster.startswith(("http://", "https://"))
+                else ""
+            )
+        return jsonify({"results": results})
+    except Exception as exc:
+        return jsonify({"results": [], "error": str(exc)}), 400
+
+
+@spa.route("/api/v2/streaming/availability/<media_type>/<int:tmdb_id>", methods=["GET"])
+@user_login_required
+def api_streaming_availability(media_type: str, tmdb_id: int):
+    if media_type not in ("movie", "tv"):
+        abort(404)
+    title = (request.args.get("title") or "").strip()
+    home_region = (request.args.get("region") or "US").strip().upper()[:2] or "US"
+    client = TMDBClient()
+    if not client.configured:
+        return jsonify({"ok": False, "error": "TMDB API key/token not configured in .env."}), 400
+    try:
+        raw = client.watch_providers(media_type, tmdb_id)
+        summary = summarize_global_streaming(raw, title=title, home_region=home_region)
+        return jsonify({"ok": True, "media_type": media_type, "tmdb_id": tmdb_id, "title": title, **summary})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
