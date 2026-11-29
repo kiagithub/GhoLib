@@ -378,3 +378,104 @@ def summarize_global_streaming(
         "all_countries": all_countries,
         "external_trackers": external_trackers,
     }
+
+
+def read_calibre_custom_pages(library_root: Path | str | None) -> dict[int, int]:
+    """Read Calibre's custom `#pages` / `#page_count` column (from Count Pages plugin) if present."""
+    if not library_root:
+        return {}
+    meta_db = Path(library_root) / "metadata.db"
+    if not meta_db.is_file():
+        return {}
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{meta_db}?mode=ro", uri=True, timeout=3.0)
+        try:
+            col = conn.execute(
+                "SELECT id FROM custom_columns WHERE lower(label) IN ('pages', 'page_count', 'pagecount') LIMIT 1"
+            ).fetchone()
+            if not col:
+                return {}
+            col_id = int(col[0])
+            rows = conn.execute(f"SELECT book, value FROM custom_column_{col_id} WHERE value IS NOT NULL").fetchall()
+            out: dict[int, int] = {}
+            for bid, val in rows:
+                try:
+                    n = int(round(float(val)))
+                    if n > 0:
+                        out[int(bid)] = n
+                except (TypeError, ValueError):
+                    continue
+            return out
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+
+def estimate_pages_from_ebook_file(file_path: Path) -> tuple[int | None, str]:
+    """Estimate page count locally from EPUB, PDF, or TXT (Calibre Count Pages ~275 words/page standard)."""
+    if not file_path or not file_path.is_file():
+        return None, ""
+    ext = file_path.suffix.lstrip(".").lower()
+    try:
+        if ext == "epub":
+            import zipfile
+
+            words = 0
+            with zipfile.ZipFile(file_path, "r") as zf:
+                for name in zf.namelist():
+                    low = name.lower()
+                    if low.endswith((".xhtml", ".html", ".htm")):
+                        raw = zf.read(name).decode("utf-8", errors="ignore")
+                        text = _re.sub(r"<[^>]+>", " ", raw)
+                        words += len(text.split())
+            if words > 50:
+                return max(1, int(round(words / 275.0))), "epub"
+        elif ext == "pdf":
+            raw = file_path.read_bytes()
+            pages = len(_re.findall(rb"/Type\s*/Page\b", raw))
+            if pages > 0:
+                return pages, "pdf"
+        elif ext == "txt":
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+            words = len(text.split())
+            if words > 50:
+                return max(1, int(round(words / 275.0))), "txt"
+    except Exception:
+        pass
+    return None, ""
+
+
+def fetch_online_page_count(title: str, authors: list[str] | None = None, isbn: str = "") -> tuple[int | None, str]:
+    """Look up median page count from Open Library (free, fast, works great for KFX & physical books)."""
+    import requests as _requests
+
+    core = search_core_title(title or "")
+    first_author = (authors[0].strip() if authors else "")
+    if not core and not isbn:
+        return None, ""
+    try:
+        params: dict[str, Any] = {"fields": "title,number_of_pages_median", "limit": 5}
+        if isbn:
+            params["isbn"] = _re.sub(r"[^0-9Xx]", "", isbn)
+        else:
+            params["title"] = core
+            if first_author:
+                params["author"] = first_author
+        resp = _requests.get(
+            "https://openlibrary.org/search.json",
+            params=params,
+            headers={"User-Agent": "GhoLib/1.0"},
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            docs = resp.json().get("docs") or []
+            for doc in docs:
+                med = doc.get("number_of_pages_median")
+                if isinstance(med, (int, float)) and 10 <= int(med) <= 5000:
+                    return int(med), "openlibrary"
+    except Exception:
+        pass
+    return None, ""

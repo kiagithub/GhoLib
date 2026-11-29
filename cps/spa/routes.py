@@ -47,12 +47,15 @@ from ..movie_library.models import Movie
 from ..usermanagement import user_login_required
 from ..wishlist.models import MediaRequest
 from .jobs import kindle_jobs
-from .models import BOOK_STATUSES, MOVIE_STATUSES, CommunityReview, MediaReview, MediaStatus
+from .models import BOOK_STATUSES, MOVIE_STATUSES, BookPageCount, CommunityReview, MediaReview, MediaStatus
 from .service import (
     companion_deep_links,
+    estimate_pages_from_ebook_file,
+    fetch_online_page_count,
     group_book_editions,
     group_movie_editions,
     list_calibre_book_metadata_candidates,
+    read_calibre_custom_pages,
     refresh_calibre_book_metadata,
     select_best_community_reviews,
     summarize_global_streaming,
@@ -98,11 +101,23 @@ def _status_map() -> dict[tuple[str, int], dict[str, Any]]:
     return {(r.media_kind, int(r.item_id)): r.to_dict() for r in rows}
 
 
+def _page_count_map() -> dict[tuple[str, int], int]:
+    """Return {(media_kind, item_id): page_count} merging Calibre's #pages column and cached BookPageCount."""
+    out: dict[tuple[str, int], int] = {}
+    for bid, pages in read_calibre_custom_pages(config.get_book_path()).items():
+        out[("calibre", int(bid))] = int(pages)
+    for row in ub.session.query(BookPageCount).all():
+        if row.page_count and int(row.page_count) > 0:
+            out[(row.media_kind, int(row.item_id))] = int(row.page_count)
+    return out
+
+
 def _serialize_calibre_card(
     book: Any,
     *,
     on_kindle: bool = False,
     statuses: dict[tuple[str, int], dict[str, Any]] | None = None,
+    page_counts: dict[tuple[str, int], int] | None = None,
 ) -> dict[str, Any]:
     authors = [a.name.replace("|", ",") for a in (getattr(book, "authors", None) or [])]
     formats = [str(d.format).upper() for d in (getattr(book, "data", None) or []) if getattr(d, "format", None)]
@@ -112,6 +127,7 @@ def _serialize_calibre_card(
         if raw_r:
             rating = round(raw_r / 2.0, 1)
     st = (statuses or {}).get(("calibre", int(book.id)))
+    pages = (page_counts or {}).get(("calibre", int(book.id)))
     return {
         "id": int(book.id),
         "source": "calibre",
@@ -120,6 +136,7 @@ def _serialize_calibre_card(
         "authors": authors,
         "formats": formats,
         "rating": rating,
+        "page_count": pages,
         "has_cover": bool(getattr(book, "has_cover", False)),
         "cover_url": url_for("spa.serve_thumb", kind="calibre", item_id=book.id) if book.has_cover else None,
         "on_kindle": on_kindle,
@@ -134,8 +151,10 @@ def _serialize_personal_card(
     book: ExternalBook,
     *,
     statuses: dict[tuple[str, int], dict[str, Any]] | None = None,
+    page_counts: dict[tuple[str, int], int] | None = None,
 ) -> dict[str, Any]:
     st = (statuses or {}).get(("personal", int(book.id)))
+    pages = (page_counts or {}).get(("personal", int(book.id)))
     return {
         "id": int(book.id),
         "source": "personal",
@@ -144,6 +163,7 @@ def _serialize_personal_card(
         "authors": book.authors,
         "formats": [book.media_type.replace("_", " ").title()],
         "rating": round(book.personal_rating / 2.0, 1) if book.personal_rating else None,
+        "page_count": pages,
         "has_cover": bool(book.cover_filename),
         "cover_url": url_for("spa.serve_thumb", kind="personal", item_id=book.id) if book.cover_filename else None,
         "on_kindle": book.media_type == "kindle",
@@ -386,6 +406,7 @@ def api_books():
     group = request.args.get("group", "1") != "0"
 
     statuses = _status_map()
+    page_counts = _page_count_map()
     items: list[dict[str, Any]] = []
     if source in ("all", "calibre"):
         calibre_books = (
@@ -395,7 +416,7 @@ def api_books():
             .all()
         )
         for b in calibre_books:
-            card = _serialize_calibre_card(b, statuses=statuses)
+            card = _serialize_calibre_card(b, statuses=statuses, page_counts=page_counts)
             if status_filter and card["status"] != status_filter:
                 continue
             if not q or q in card["title"].lower() or any(q in a.lower() for a in card["authors"]):
@@ -404,7 +425,7 @@ def api_books():
     if source in ("all", "personal"):
         personal_books = ub.session.query(ExternalBook).order_by(ExternalBook.created_at.desc()).all()
         for b in personal_books:
-            card = _serialize_personal_card(b, statuses=statuses)
+            card = _serialize_personal_card(b, statuses=statuses, page_counts=page_counts)
             if status_filter and card["status"] != status_filter:
                 continue
             if not q or q in card["title"].lower() or any(q in a.lower() for a in card["authors"]):
@@ -415,11 +436,16 @@ def api_books():
 
     if sort == "title":
         items.sort(key=lambda x: (x.get("title") or "").lower())
+    elif sort == "pages_asc":
+        items.sort(key=lambda x: (x.get("page_count") is None, x.get("page_count") or 10**9, (x.get("title") or "").lower()))
+    elif sort == "pages_desc":
+        items.sort(key=lambda x: (x.get("page_count") is None, -(x.get("page_count") or 0), (x.get("title") or "").lower()))
     else:
         items.sort(key=lambda x: x.get("added_at") or "", reverse=True)
 
     missing_covers = calibre_db.session.query(db.Books).filter(db.Books.has_cover == 0).count()
-    return jsonify({"books": items, "total": len(items), "missing_covers": missing_covers})
+    missing_pages = sum(1 for it in items if not it.get("page_count"))
+    return jsonify({"books": items, "total": len(items), "missing_covers": missing_covers, "missing_pages": missing_pages})
 
 
 def _find_other_book_editions(title: str, authors: list[str], *, exclude_source: str, exclude_id: int) -> list[dict[str, Any]]:
@@ -520,6 +546,7 @@ def api_calibre_book_detail(book_id: int):
             "series": book.series[0].name if book.series else "",
             "series_index": book.series_index if book.series else None,
             "rating": round(book.ratings[0].rating / 2.0, 1) if (book.ratings and book.ratings[0].rating) else None,
+            "page_count": _page_count_map().get(("calibre", int(book.id))),
             "identifiers": [{"type": i.type, "val": i.val} for i in (book.identifiers or [])],
             "formats": formats,
             "cover_url": f"/cover/{book.id}/lg" if book.has_cover else None,
@@ -776,6 +803,7 @@ def api_personal_book_detail(book_id: int):
             "series": book.series or "",
             "series_index": book.series_index or "",
             "rating": round(book.personal_rating / 2.0, 1) if book.personal_rating else None,
+            "page_count": _page_count_map().get(("personal", int(book.id))),
             "location": book.location or "",
             "condition": book.condition or "",
             "notes": book.notes or "",
@@ -2520,3 +2548,127 @@ def api_streaming_availability(media_type: str, tmdb_id: int):
         return jsonify({"ok": True, "media_type": media_type, "tmdb_id": tmdb_id, "title": title, **summary})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+# ---------------------------------------------------------------------------
+# Book Page Count (Calibre #pages + Local EPUB/PDF/TXT + Open Library)
+# ---------------------------------------------------------------------------
+
+
+@spa.route("/api/v2/books/<kind>/<int:book_id>/page-count", methods=["PUT"])
+@user_login_required
+def api_book_set_page_count(kind: str, book_id: int):
+    if kind not in ("calibre", "personal"):
+        abort(404)
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    payload = request.get_json(silent=True) or {}
+    raw = payload.get("page_count")
+    if raw in (None, ""):
+        ub.session.query(BookPageCount).filter_by(media_kind=kind, item_id=book_id).delete()
+        ub.session.commit()
+        return jsonify({"ok": True, "page_count": None})
+    try:
+        pages = int(raw)
+        if pages < 1 or pages > 20000:
+            raise ValueError("out of range")
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Enter a valid page count (1–20000)."}), 400
+    rec = ub.session.query(BookPageCount).filter_by(media_kind=kind, item_id=book_id).first()
+    if rec is None:
+        rec = BookPageCount(media_kind=kind, item_id=book_id, page_count=pages, source="manual")
+        ub.session.add(rec)
+    else:
+        rec.page_count = pages
+        rec.source = "manual"
+    ub.session.commit()
+    return jsonify({"ok": True, "page_count": pages})
+
+
+@spa.route("/api/v2/books/fetch-page-counts", methods=["POST"])
+@user_login_required
+def api_books_fetch_page_counts():
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    existing = _page_count_map()
+    book_root = Path(config.get_book_path()) if config.get_book_path() else None
+
+    targets: list[dict[str, Any]] = []
+    calibre_books = (
+        calibre_db.session.query(db.Books)
+        .options(joinedload(db.Books.authors), joinedload(db.Books.data), joinedload(db.Books.identifiers))
+        .all()
+    )
+    for b in calibre_books:
+        if ("calibre", int(b.id)) in existing:
+            continue
+        file_candidates: list[Path] = []
+        if book_root and b.path:
+            for d in b.data or []:
+                ext = str(d.format).lower()
+                if ext in ("epub", "pdf", "txt"):
+                    file_candidates.append(book_root / b.path / f"{d.name}.{ext}")
+        isbn = ""
+        for ident in b.identifiers or []:
+            if str(ident.type).lower() in ("isbn", "isbn13", "isbn10"):
+                isbn = str(ident.val or "")
+                break
+        targets.append(
+            {
+                "kind": "calibre",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": [a.name.replace("|", ",") for a in (b.authors or [])],
+                "isbn": isbn,
+                "files": file_candidates,
+            }
+        )
+
+    for b in ub.session.query(ExternalBook).all():
+        if ("personal", int(b.id)) in existing:
+            continue
+        targets.append(
+            {
+                "kind": "personal",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": list(b.authors or []),
+                "isbn": b.isbn_13 or "",
+                "files": [],
+            }
+        )
+
+    if not targets:
+        return jsonify({"ok": True, "updated": 0, "message": "All books already have page counts!"})
+
+    def _resolve_one(t: dict[str, Any]) -> tuple[str, int, int | None, str]:
+        for fp in t["files"]:
+            pages, src = estimate_pages_from_ebook_file(fp)
+            if pages:
+                return t["kind"], t["id"], pages, src
+        pages, src = fetch_online_page_count(t["title"], t["authors"], t["isbn"])
+        return t["kind"], t["id"], pages, src
+
+    updated = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_resolve_one, targets[:40]))
+
+    for kind, bid, pages, src in results:
+        if not pages:
+            continue
+        rec = ub.session.query(BookPageCount).filter_by(media_kind=kind, item_id=bid).first()
+        if rec is None:
+            ub.session.add(BookPageCount(media_kind=kind, item_id=bid, page_count=pages, source=src or "estimated"))
+        else:
+            rec.page_count = pages
+            rec.source = src or "estimated"
+        updated += 1
+    ub.session.commit()
+    return jsonify(
+        {
+            "ok": True,
+            "updated": updated,
+            "checked": len(results),
+            "message": f"Updated page counts for {updated} of {len(results)} book(s).",
+        }
+    )

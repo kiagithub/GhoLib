@@ -1,5 +1,5 @@
-import { Layers, Plus, RefreshCw, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { FileText, Layers, Loader2, Plus, RefreshCw, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiGet, apiPost, type BookCard } from "../api";
 import { BookCoverCard } from "../components/MediaCards";
@@ -14,15 +14,17 @@ export function BooksPage({
   const [searchParams, setSearchParams] = useSearchParams();
   const [books, setBooks] = useState<BookCard[]>([]);
   const [missingCovers, setMissingCovers] = useState(0);
+  const [missingPages, setMissingPages] = useState(0);
+  const [fetchingPages, setFetchingPages] = useState(false);
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<"all" | "calibre" | "personal">("all");
   const [statusFilter, setStatusFilter] = useState("");
-  const [sort, setSort] = useState<"recent" | "title">("recent");
+  const [sort, setSort] = useState<"recent" | "title" | "pages_asc" | "pages_desc">("recent");
   const [groupEditions, setGroupEditions] = useState(true);
   const [msg, setMsg] = useState("");
   const q = searchParams.get("q") || "";
 
-  useEffect(() => {
+  const loadBooks = useCallback(() => {
     setLoading(true);
     const params = new URLSearchParams({
       source,
@@ -30,13 +32,18 @@ export function BooksPage({
       group: groupEditions ? "1" : "0",
     });
     if (statusFilter) params.set("status", statusFilter);
-    apiGet<{ books: BookCard[]; missing_covers?: number }>(`/api/v2/books?${params.toString()}`)
+    apiGet<{ books: BookCard[]; missing_covers?: number; missing_pages?: number }>(`/api/v2/books?${params.toString()}`)
       .then((res) => {
         setBooks(res.books);
         setMissingCovers(res.missing_covers || 0);
+        setMissingPages(res.missing_pages || 0);
       })
       .finally(() => setLoading(false));
   }, [source, sort, statusFilter, groupEditions]);
+
+  useEffect(() => {
+    loadBooks();
+  }, [loadBooks]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -56,6 +63,20 @@ export function BooksPage({
       onJobsQueued();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Could not queue cover refresh.");
+    }
+  };
+
+  const handleFetchPageCounts = async () => {
+    setFetchingPages(true);
+    setMsg("Estimating & fetching page counts from eBooks and Open Library...");
+    try {
+      const res = await apiPost<{ message: string }>("/api/v2/books/fetch-page-counts");
+      setMsg(res.message);
+      loadBooks();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not fetch page counts.");
+    } finally {
+      setFetchingPages(false);
     }
   };
 
@@ -110,11 +131,13 @@ export function BooksPage({
 
           <select
             value={sort}
-            onChange={(e) => setSort(e.target.value as "recent" | "title")}
+            onChange={(e) => setSort(e.target.value as "recent" | "title" | "pages_asc" | "pages_desc")}
             className="h-9 px-2.5 rounded-lg bg-[#162133] border border-slate-700/70 text-xs text-slate-200"
           >
             <option value="recent">Recent</option>
             <option value="title">Title A–Z</option>
+            <option value="pages_asc">Shortest First (Pages)</option>
+            <option value="pages_desc">Longest First (Pages)</option>
           </select>
 
           <button
@@ -129,6 +152,23 @@ export function BooksPage({
           >
             <Layers className="w-3.5 h-3.5 shrink-0" /> Group Editions
           </button>
+
+          {missingPages > 0 && (
+            <button
+              type="button"
+              disabled={fetchingPages}
+              onClick={handleFetchPageCounts}
+              title="Count pages from local EPUB/PDF files & Open Library"
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg bg-[#162133] hover:bg-slate-800 text-sky-300 text-xs font-medium leading-none whitespace-nowrap border border-sky-400/35 shrink-0 disabled:opacity-60"
+            >
+              {fetchingPages ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+              )}
+              Count Pages ({missingPages})
+            </button>
+          )}
 
           {missingCovers > 0 && (
             <button

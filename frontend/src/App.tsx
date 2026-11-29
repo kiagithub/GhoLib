@@ -130,7 +130,7 @@ export function App() {
             element={<MoviesPage key={refreshTick} onOpenAddMovie={() => setAddMovieOpen(true)} />}
           />
           <Route path="movies/:id" element={<MovieDetailPage me={me} onUpdated={refreshMe} />} />
-          <Route path="streaming" element={<StreamingPage />} />
+          <Route path="streaming" element={<StreamingPage onUpdated={refreshMe} />} />
           <Route
             path="kindle"
             element={
@@ -149,7 +149,7 @@ export function App() {
           <Route path="shelves" element={<ShelvesPage />} />
           <Route path="shelves/:id" element={<ShelvesPage />} />
           <Route path="locations" element={<LocationsPage key={refreshTick} />} />
-          <Route path="wishlist" element={<WishlistPage />} />
+          <Route path="wishlist" element={<WishlistPage onUpdated={refreshMe} />} />
           <Route path="settings" element={<SettingsPage onUpdated={refreshMe} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

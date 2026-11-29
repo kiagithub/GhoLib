@@ -358,6 +358,27 @@ def test_global_streaming_netflix_non_us_summary():
     assert tracker_names == ["uNoGS", "Flixtrackr", "AroundTheStream", "JustWatch"]
 
 
+def test_estimate_pages_from_epub_and_txt(tmp_path):
+    import zipfile
+    from cps.spa.service import estimate_pages_from_ebook_file
+
+    epub = tmp_path / "sample.epub"
+    with zipfile.ZipFile(epub, "w") as zf:
+        # 2750 words -> ~10 pages
+        body = "<html><body><p>" + ("word " * 2750) + "</p></body></html>"
+        zf.writestr("OEBPS/ch1.xhtml", body)
+    pages, src = estimate_pages_from_ebook_file(epub)
+    assert src == "epub"
+    assert pages == 10
+
+    txt = tmp_path / "short.txt"
+    txt.write_text("hello " * 550, encoding="utf-8")
+    pages2, src2 = estimate_pages_from_ebook_file(txt)
+    assert src2 == "txt"
+    assert pages2 == 2
+
+
+
 
 
 

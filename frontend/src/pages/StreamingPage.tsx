@@ -60,7 +60,7 @@ const HOME_REGIONS = [
   { code: "AU", label: "🇦🇺 Australia" },
 ];
 
-export function StreamingPage() {
+export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
   const [query, setQuery] = useState("");
   const [homeRegion, setHomeRegion] = useState("US");
   const [searching, setSearching] = useState(false);
@@ -140,6 +140,7 @@ export function StreamingPage() {
       note: hit.media_type === "tv" ? "TV Show (from Streaming Explorer)" : "",
     });
     setWishlistAdded((prev) => ({ ...prev, [key]: true }));
+    onUpdated?.();
   };
 
   return (

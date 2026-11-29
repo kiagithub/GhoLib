@@ -54,6 +54,7 @@ export interface BookCard {
   authors: string[];
   formats: string[];
   rating: number | null;
+  page_count?: number | null;
   has_cover: boolean;
   cover_url: string | null;
   on_kindle: boolean;

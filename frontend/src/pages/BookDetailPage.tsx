@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { apiDelete, apiGet, apiPost, type BookHighlight, type MeResponse } from "../api";
+import { apiDelete, apiGet, apiPost, apiPut, type BookHighlight, type MeResponse } from "../api";
 import { AddEditBookModal } from "../components/AddEditBookModal";
 import { CompanionReviews } from "../components/CompanionReviews";
 import { MetadataPickerModal } from "../components/MetadataPickerModal";
@@ -40,6 +40,7 @@ interface BookDetail {
   series: string;
   series_index?: number | string | null;
   rating: number | null;
+  page_count?: number | null;
   cover_url: string | null;
   edit_url: string;
   status: string;
@@ -299,6 +300,29 @@ export function BookDetailPage({
                 <Star className="w-3.5 h-3.5 fill-amber-300 shrink-0" /> {book.rating.toFixed(1)}
               </span>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                const raw = window.prompt(
+                  "Enter page count (leave empty to clear):",
+                  book.page_count ? String(book.page_count) : ""
+                );
+                if (raw === null) return;
+                try {
+                  const res = await apiPut<{ page_count: number | null }>(
+                    `/api/v2/books/${book.source}/${book.id}/page-count`,
+                    { page_count: raw.trim() ? Number(raw.trim()) : null }
+                  );
+                  setBook((prev) => (prev ? { ...prev, page_count: res.page_count } : prev));
+                } catch (err) {
+                  setStatusMsg(err instanceof Error ? err.message : "Could not update page count");
+                }
+              }}
+              title="Click to edit page count"
+              className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#0f1726]/80 hover:bg-slate-800 text-slate-200 leading-none border border-slate-700/60"
+            >
+              {book.page_count ? `${book.page_count} pages` : "+ Pages"}
+            </button>
             {book.pubdate && (
               <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#0f1726]/80 leading-none border border-slate-700/60">
                 {book.pubdate}

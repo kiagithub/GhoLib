@@ -1,6 +1,8 @@
 import {
   BookOpen,
   Bookmark,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   Film,
   Globe,
@@ -45,6 +47,7 @@ export function Layout({
 }: LayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
@@ -116,39 +119,10 @@ export function Layout({
             <span className="truncate">Streaming</span>
           </span>
         </NavLink>
-        <NavLink to="/kindle" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
-          <span className="inline-flex items-center gap-2.5 min-w-0">
-            <Tablet className="w-4 h-4 shrink-0" />
-            <span className="truncate">Kindle USB</span>
-          </span>
-          {kindleConnected && (
-            <span
-              title={`${kindleName} connected`}
-              className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[10px] font-bold leading-none bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0"
-            >
-              USB
-            </span>
-          )}
-        </NavLink>
-        <NavLink to="/highlights" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
-          <span className="inline-flex items-center gap-2.5 min-w-0">
-            <Quote className="w-4 h-4 shrink-0" />
-            <span className="truncate">Highlights</span>
-          </span>
-          {me && (me.counts.highlights ?? 0) > 0 && (
-            <span className="text-xs text-slate-400 tabular-nums shrink-0">{me.counts.highlights}</span>
-          )}
-        </NavLink>
         <NavLink to="/shelves" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
           <span className="inline-flex items-center gap-2.5 min-w-0">
             <Library className="w-4 h-4 shrink-0" />
             <span className="truncate">Shelves</span>
-          </span>
-        </NavLink>
-        <NavLink to="/locations" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
-          <span className="inline-flex items-center gap-2.5 min-w-0">
-            <MapPin className="w-4 h-4 shrink-0" />
-            <span className="truncate">Locations</span>
           </span>
         </NavLink>
         <NavLink to="/wishlist" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
@@ -160,6 +134,89 @@ export function Layout({
             <span className="text-xs text-amber-300 tabular-nums shrink-0">{me.counts.wishlist_open}</span>
           )}
         </NavLink>
+        {kindleConnected && (
+          <NavLink to="/kindle" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <Tablet className="w-4 h-4 shrink-0" />
+              <span className="truncate">Kindle Hub</span>
+            </span>
+            <span
+              title={`${kindleName} connected`}
+              className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[10px] font-bold leading-none bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0"
+            >
+              USB
+            </span>
+          </NavLink>
+        )}
+
+        {/* Compact collapsible More section */}
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-slate-800/40 transition-colors"
+          >
+            <span>More</span>
+            {moreOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          </button>
+          {moreOpen && (
+            <div className="mt-1 space-y-0.5 pl-1">
+              {!kindleConnected && (
+                <NavLink
+                  to="/kindle"
+                  className={({ isActive }) =>
+                    `flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium leading-none transition-colors ${
+                      isActive
+                        ? "bg-amber-400/15 text-amber-300 border border-amber-400/30"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-white border border-transparent"
+                    }`
+                  }
+                  onClick={() => setSidebarOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Tablet className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Kindle Hub</span>
+                  </span>
+                </NavLink>
+              )}
+              <NavLink
+                to="/highlights"
+                className={({ isActive }) =>
+                  `flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium leading-none transition-colors ${
+                    isActive
+                      ? "bg-amber-400/15 text-amber-300 border border-amber-400/30"
+                      : "text-slate-400 hover:bg-slate-800/60 hover:text-white border border-transparent"
+                  }`
+                }
+                onClick={() => setSidebarOpen(false)}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Quote className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Highlights</span>
+                </span>
+                {me && (me.counts.highlights ?? 0) > 0 && (
+                  <span className="text-[11px] text-slate-500 tabular-nums shrink-0">{me.counts.highlights}</span>
+                )}
+              </NavLink>
+              <NavLink
+                to="/locations"
+                className={({ isActive }) =>
+                  `flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium leading-none transition-colors ${
+                    isActive
+                      ? "bg-amber-400/15 text-amber-300 border border-amber-400/30"
+                      : "text-slate-400 hover:bg-slate-800/60 hover:text-white border border-transparent"
+                  }`
+                }
+                onClick={() => setSidebarOpen(false)}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Locations</span>
+                </span>
+              </NavLink>
+            </div>
+          )}
+        </div>
 
         <div className="pt-3 mt-3 border-t border-slate-700/50 space-y-1">
           <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">

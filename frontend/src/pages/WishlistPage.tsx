@@ -63,7 +63,7 @@ interface MovieSearchHit {
   poster_proxy_url: string;
 }
 
-export function WishlistPage() {
+export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
   const [items, setItems] = useState<WishlistItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterTab, setFilterTab] = useState<"all" | "book" | "movie">("all");
@@ -161,6 +161,7 @@ export function WishlistPage() {
       setBookHits([]);
       setQuery("");
       load();
+      onUpdated?.();
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Could not add to wishlist");
     } finally {
@@ -186,6 +187,7 @@ export function WishlistPage() {
       setMovieHits([]);
       setQuery("");
       load();
+      onUpdated?.();
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Could not add to wishlist");
     } finally {
@@ -208,6 +210,7 @@ export function WishlistPage() {
       setManualOpen(false);
       setStatusMsg("Added to wishlist.");
       load();
+      onUpdated?.();
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Could not add to wishlist");
     }
@@ -218,6 +221,7 @@ export function WishlistPage() {
     const nextStatus = item.status === "fulfilled" ? "pending" : "fulfilled";
     await apiPut(`/api/v2/wishlist/${item.id}`, { status: nextStatus });
     load();
+    onUpdated?.();
   };
 
   const handleDelete = async (id: number, e?: React.MouseEvent) => {
@@ -225,6 +229,7 @@ export function WishlistPage() {
     await apiDelete(`/api/v2/wishlist/${id}`);
     if (selectedItem?.id === id) setSelectedItem(null);
     load();
+    onUpdated?.();
   };
 
   const handleSaveNote = async () => {
@@ -269,6 +274,7 @@ export function WishlistPage() {
       await apiPut(`/api/v2/wishlist/${item.id}`, { status: "fulfilled" });
       setStatusMsg(`Added "${item.title}" to your library and marked as Acquired!`);
       load();
+      onUpdated?.();
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Could not add to library");
     } finally {

@@ -70,6 +70,14 @@ export function BookCoverCard({ book }: { book: BookCard }) {
             <div className="h-full bg-amber-400" style={{ width: `${Math.max(10, book.progress_pct || 0)}%` }} />
           </div>
         )}
+        {book.page_count && (
+          <span
+            title={`${book.page_count} pages`}
+            className="absolute bottom-2 left-2 inline-flex items-center justify-center px-1.5 py-1 rounded-md text-[10px] font-semibold leading-none bg-[#0d1522]/85 text-slate-200 border border-slate-700/60 tabular-nums"
+          >
+            {book.page_count}p
+          </span>
+        )}
         {book.rating !== null && (
           <span className="absolute bottom-2 right-2 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold leading-none bg-[#0d1522]/85 text-amber-300 border border-slate-700/60">
             <Star className="w-3 h-3 fill-amber-300 shrink-0" />
