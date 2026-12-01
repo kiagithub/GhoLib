@@ -380,6 +380,7 @@ def api_home():
     )
     personal_recent = ub.session.query(ExternalBook).order_by(ExternalBook.created_at.desc()).limit(18).all()
     movies_recent = ub.session.query(Movie).order_by(Movie.created_at.desc()).limit(18).all()
+    shows_recent = ub.session.query(TvShow).order_by(TvShow.created_at.desc()).limit(12).all()
 
     books = [
         _serialize_calibre_card(b, statuses=statuses) for b in calibre_recent
@@ -389,6 +390,7 @@ def api_home():
     books.sort(key=lambda item: item.get("added_at") or "", reverse=True)
     grouped_books = group_book_editions(books)[:12]
     grouped_movies = group_movie_editions([_serialize_movie_card(m, statuses=statuses) for m in movies_recent])[:12]
+    serialized_shows = [_serialize_tv_show(s) for s in shows_recent]
 
     in_progress_books = [b for b in books if b.get("status") == "reading"][:8]
     in_progress_movies = [
@@ -396,13 +398,16 @@ def api_home():
         for m in movies_recent
         if statuses.get(("movie", int(m.id)), {}).get("status") == "watching"
     ][:8]
+    in_progress_shows = [s for s in serialized_shows if s.get("status") == "watching"][:8]
 
     return jsonify(
         {
             "recent_books": grouped_books,
             "recent_movies": grouped_movies,
+            "recent_shows": serialized_shows,
             "in_progress_books": in_progress_books,
             "in_progress_movies": in_progress_movies,
+            "in_progress_shows": in_progress_shows,
         }
     )
 
