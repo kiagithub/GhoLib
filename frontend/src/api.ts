@@ -15,8 +15,31 @@ export interface LibraryCounts {
   calibre_books: number;
   personal_books: number;
   movies: number;
+  shows?: number;
   wishlist_open: number;
   highlights?: number;
+}
+
+export interface TvShowItem {
+  id: number;
+  title: string;
+  overview: string;
+  first_air_date: string;
+  release_year: string;
+  seasons: number | null;
+  episodes: number | null;
+  creator: string;
+  genres: string;
+  tmdb_id: number | null;
+  tmdb_rating: number | null;
+  personal_rating: number | null;
+  rating: number | null;
+  streaming_service: string;
+  status: "unwatched" | "watching" | "watched";
+  poster_url: string;
+  poster_proxy_url: string;
+  notes: string;
+  added_at: string;
 }
 
 export interface BookHighlight {

@@ -340,6 +340,125 @@ class TMDBClient:
         results = payload.get("results", {})
         return results if isinstance(results, dict) else {}
 
+    @staticmethod
+    def _infer_tv_streaming_service(provider_names):
+        """Map TMDB watch provider or network names to a canonical GhoLib streaming service label."""
+        for raw in provider_names or []:
+            low = (raw or "").strip().lower()
+            if not low:
+                continue
+            if "hbo" in low or low == "max" or low.startswith("max ") or (" max" in low and "cinemax" not in low):
+                return "HBO / Max"
+            if "netflix" in low:
+                return "Netflix"
+            if "amazon prime" in low or "prime video" in low or low == "amazon":
+                return "Amazon Prime"
+            if "apple tv" in low:
+                return "Apple TV+"
+            if "disney" in low:
+                return "Disney+"
+            if "hulu" in low:
+                return "Hulu"
+            if "paramount" in low:
+                return "Paramount+"
+            if "peacock" in low:
+                return "Peacock"
+        return ""
+
+    def search_tv_fuzzy(self, query):
+        """Search TV shows via TMDB /search/tv with automatic fuzzy fallback."""
+        query = _text(query)
+        if not query:
+            raise MovieMetadataError("Enter a TV show title to search.")
+        if len(query) > 200:
+            raise MovieMetadataError("Search query is too long.")
+
+        def _parse_tv(rows):
+            tagged = []
+            for row in rows or []:
+                if isinstance(row, dict):
+                    copy = dict(row)
+                    copy["media_type"] = "tv"
+                    tagged.append(copy)
+            return self._parse_multi_results(tagged)
+
+        payload = self._get("search/tv", {"query": query, "include_adult": "false", "page": 1})
+        direct = _parse_tv(payload.get("results", []))
+        if direct:
+            cleaned = []
+            for item in direct[:15]:
+                c = dict(item)
+                c.pop("_popularity", None)
+                cleaned.append(c)
+            return cleaned, False
+
+        merged = {}
+        for cand in self._fuzzy_candidate_queries(query):
+            try:
+                cand_payload = self._get("search/tv", {"query": cand, "include_adult": "false", "page": 1})
+            except MovieMetadataError:
+                continue
+            for item in _parse_tv(cand_payload.get("results", [])):
+                key = ("tv", item["tmdb_id"])
+                if key not in merged:
+                    merged[key] = item
+
+        if not merged:
+            return [], False
+        return self._fuzzy_rank_multi_results(query, list(merged.values())), True
+
+    def tv_details(self, tmdb_id):
+        """Fetch TMDB TV show details + infer primary streaming service from networks & watch providers."""
+        try:
+            tmdb_id = int(tmdb_id)
+        except (TypeError, ValueError) as exc:
+            raise MovieMetadataError("Select a valid TMDB TV show.") from exc
+        if tmdb_id <= 0:
+            raise MovieMetadataError("Select a valid TMDB TV show.")
+
+        item = self._get(f"tv/{tmdb_id}", {"append_to_response": "watch/providers"})
+        genres = item.get("genres", []) if isinstance(item.get("genres"), list) else []
+        creators = item.get("created_by", []) if isinstance(item.get("created_by"), list) else []
+        networks = item.get("networks", []) if isinstance(item.get("networks"), list) else []
+        rating = item.get("vote_average")
+
+        # Prefer US flatrate watch providers, then fall back to original networks
+        provider_names = []
+        wp = item.get("watch/providers")
+        if isinstance(wp, dict):
+            results = wp.get("results")
+            if isinstance(results, dict):
+                us_entry = results.get("US")
+                if isinstance(us_entry, dict):
+                    for prov in us_entry.get("flatrate") or []:
+                        if isinstance(prov, dict) and prov.get("provider_name"):
+                            provider_names.append(_text(prov.get("provider_name")))
+        for net in networks:
+            if isinstance(net, dict) and net.get("name"):
+                provider_names.append(_text(net.get("name")))
+
+        inferred_service = self._infer_tv_streaming_service(provider_names) or "Other"
+        first_air = _text(item.get("first_air_date"))
+
+        return {
+            "tmdb_id": int(item.get("id") or tmdb_id),
+            "title": _text(item.get("name"), "Untitled"),
+            "overview": _text(item.get("overview")),
+            "first_air_date": first_air,
+            "release_year": first_air[:4],
+            "seasons": int(item["number_of_seasons"]) if isinstance(item.get("number_of_seasons"), int) else None,
+            "episodes": int(item["number_of_episodes"]) if isinstance(item.get("number_of_episodes"), int) else None,
+            "creator": ", ".join(
+                _text(c.get("name")) for c in creators if isinstance(c, dict) and c.get("name")
+            ),
+            "genres": ", ".join(
+                _text(g.get("name")) for g in genres if isinstance(g, dict) and g.get("name")
+            ),
+            "tmdb_rating": round(float(rating), 1) if isinstance(rating, (int, float)) else None,
+            "poster_url": _poster_url(item.get("poster_path")),
+            "streaming_service": inferred_service,
+        }
+
     def details(self, tmdb_id):
         try:
             tmdb_id = int(tmdb_id)

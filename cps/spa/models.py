@@ -129,3 +129,61 @@ class BookPageCount(Base):
     page_count = Column(Integer, nullable=False)
     source = Column(String(40), nullable=False, default="estimated")  # calibre | epub | pdf | openlibrary | manual
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+
+TV_STREAMING_SERVICES = (
+    "HBO / Max",
+    "Netflix",
+    "Amazon Prime",
+    "Apple TV+",
+    "Disney+",
+    "Hulu",
+    "Paramount+",
+    "Peacock",
+    "Other",
+)
+
+
+class TvShow(Base):
+    """One TV show / series tracked in GhoLib with its primary streaming service."""
+
+    __tablename__ = "tv_show"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(300), nullable=False, index=True)
+    overview = Column(Text, default="")
+    first_air_date = Column(String(10), default="", index=True)
+    seasons = Column(Integer, nullable=True)
+    episodes = Column(Integer, nullable=True)
+    creator = Column(String(300), default="")
+    genres = Column(String(300), default="")
+    tmdb_id = Column(Integer, nullable=True, index=True)
+    tmdb_rating = Column(Float, nullable=True)
+    personal_rating = Column(Float, nullable=True)  # 0.5 .. 5.0
+    streaming_service = Column(String(60), nullable=False, default="HBO / Max", index=True)
+    status = Column(String(20), nullable=False, default="unwatched", index=True)  # unwatched | watching | watched
+    poster_url = Column(String(500), default="")
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": int(self.id),
+            "title": self.title or "",
+            "overview": self.overview or "",
+            "first_air_date": self.first_air_date or "",
+            "release_year": (self.first_air_date or "")[:4],
+            "seasons": int(self.seasons) if self.seasons is not None else None,
+            "episodes": int(self.episodes) if self.episodes is not None else None,
+            "creator": self.creator or "",
+            "genres": self.genres or "",
+            "tmdb_id": int(self.tmdb_id) if self.tmdb_id is not None else None,
+            "tmdb_rating": float(self.tmdb_rating) if self.tmdb_rating is not None else None,
+            "personal_rating": float(self.personal_rating) if self.personal_rating is not None else None,
+            "streaming_service": self.streaming_service or "Other",
+            "status": self.status or "unwatched",
+            "poster_url": self.poster_url or "",
+            "notes": self.notes or "",
+            "added_at": self.created_at.isoformat() if self.created_at else "",
+        }

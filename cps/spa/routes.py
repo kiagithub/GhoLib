@@ -47,7 +47,16 @@ from ..movie_library.models import Movie
 from ..usermanagement import user_login_required
 from ..wishlist.models import MediaRequest
 from .jobs import kindle_jobs
-from .models import BOOK_STATUSES, MOVIE_STATUSES, BookPageCount, CommunityReview, MediaReview, MediaStatus
+from .models import (
+    BOOK_STATUSES,
+    MOVIE_STATUSES,
+    TV_STREAMING_SERVICES,
+    BookPageCount,
+    CommunityReview,
+    MediaReview,
+    MediaStatus,
+    TvShow,
+)
 from .service import (
     companion_deep_links,
     estimate_pages_from_ebook_file,
@@ -325,6 +334,7 @@ def api_me():
     calibre_count = calibre_db.session.query(db.Books).count()
     personal_count = ub.session.query(ExternalBook).count()
     movies_count = ub.session.query(Movie).count()
+    shows_count = ub.session.query(TvShow).count()
     wishlist_open = ub.session.query(MediaRequest).filter(MediaRequest.status.in_(("pending", "approved"))).count()
     highlights_count = ub.session.query(BookHighlight).count()
     kindle_mail = (getattr(current_user, "kindle_mail", "") or "").strip()
@@ -348,6 +358,7 @@ def api_me():
                 "calibre_books": calibre_count,
                 "personal_books": personal_count,
                 "movies": movies_count,
+                "shows": shows_count,
                 "wishlist_open": wishlist_open,
                 "highlights": highlights_count,
             },
@@ -2672,3 +2683,244 @@ def api_books_fetch_page_counts():
             "message": f"Updated page counts for {updated} of {len(results)} book(s).",
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# TV Shows / Series Library (Streaming Service as Primary Option)
+# ---------------------------------------------------------------------------
+
+
+def _serialize_tv_show(show: TvShow) -> dict[str, Any]:
+    data = show.to_dict()
+    raw_poster = str(data.get("poster_url") or "").strip()
+    data["poster_proxy_url"] = (
+        f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
+        if raw_poster.startswith(("http://", "https://"))
+        else ""
+    )
+    data["rating"] = data["personal_rating"] if data["personal_rating"] is not None else (
+        round(data["tmdb_rating"] / 2.0, 1) if data["tmdb_rating"] is not None else None
+    )
+    return data
+
+
+def _normalize_tv_service(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if val in TV_STREAMING_SERVICES:
+        return val
+    low = val.lower()
+    if "hbo" in low or low == "max":
+        return "HBO / Max"
+    if "netflix" in low:
+        return "Netflix"
+    if "prime" in low or "amazon" in low:
+        return "Amazon Prime"
+    if "apple" in low:
+        return "Apple TV+"
+    if "disney" in low:
+        return "Disney+"
+    if "hulu" in low:
+        return "Hulu"
+    if "paramount" in low:
+        return "Paramount+"
+    if "peacock" in low:
+        return "Peacock"
+    return "Other"
+
+
+@spa.route("/api/v2/shows", methods=["GET"])
+@user_login_required
+def api_shows_list():
+    q = (request.args.get("q") or "").strip().lower()
+    service_filter = (request.args.get("service") or "").strip()
+    status_filter = (request.args.get("status") or "").strip().lower()
+    sort = (request.args.get("sort") or "recent").strip().lower()
+
+    rows = ub.session.query(TvShow).order_by(TvShow.created_at.desc()).all()
+    items = []
+    for row in rows:
+        card = _serialize_tv_show(row)
+        if service_filter and card["streaming_service"] != service_filter:
+            continue
+        if status_filter and card["status"] != status_filter:
+            continue
+        if q and q not in card["title"].lower() and q not in card["creator"].lower() and q not in card["streaming_service"].lower():
+            continue
+        items.append(card)
+
+    if sort == "title":
+        items.sort(key=lambda x: (x.get("title") or "").lower())
+    elif sort == "release":
+        items.sort(key=lambda x: x.get("first_air_date") or "", reverse=True)
+    elif sort == "rating":
+        items.sort(key=lambda x: x.get("rating") or 0, reverse=True)
+
+    return jsonify({"shows": items, "total": len(items), "services": list(TV_STREAMING_SERVICES)})
+
+
+@spa.route("/api/v2/shows", methods=["POST"])
+@user_login_required
+def api_shows_create():
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    payload = request.get_json(silent=True) or {}
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        return jsonify({"ok": False, "error": "Title is required."}), 400
+
+    streaming_service = _normalize_tv_service(payload.get("streaming_service") or "HBO / Max")
+    status = str(payload.get("status") or "unwatched").strip().lower()
+    if status not in MOVIE_STATUSES:
+        status = "unwatched"
+
+    def _opt_int(val):
+        try:
+            return int(val) if val not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    def _opt_float(val):
+        try:
+            return float(val) if val not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    show = TvShow(
+        title=title[:300],
+        overview=str(payload.get("overview") or "")[:4000],
+        first_air_date=str(payload.get("first_air_date") or "")[:10],
+        seasons=_opt_int(payload.get("seasons")),
+        episodes=_opt_int(payload.get("episodes")),
+        creator=str(payload.get("creator") or "")[:300],
+        genres=str(payload.get("genres") or "")[:300],
+        tmdb_id=_opt_int(payload.get("tmdb_id")),
+        tmdb_rating=_opt_float(payload.get("tmdb_rating")),
+        personal_rating=_opt_float(payload.get("personal_rating")),
+        streaming_service=streaming_service,
+        status=status,
+        poster_url=str(payload.get("poster_url") or "")[:500],
+        notes=str(payload.get("notes") or "")[:4000],
+    )
+    ub.session.add(show)
+    ub.session.commit()
+    return jsonify({"ok": True, "show": _serialize_tv_show(show)}), 201
+
+
+@spa.route("/api/v2/shows/<int:show_id>", methods=["GET"])
+@user_login_required
+def api_shows_detail(show_id: int):
+    show = ub.session.get(TvShow, show_id)
+    if show is None:
+        abort(404)
+    return jsonify({"ok": True, "show": _serialize_tv_show(show)})
+
+
+@spa.route("/api/v2/shows/<int:show_id>", methods=["PUT"])
+@user_login_required
+def api_shows_update(show_id: int):
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    show = ub.session.get(TvShow, show_id)
+    if show is None:
+        abort(404)
+    payload = request.get_json(silent=True) or {}
+    if "title" in payload:
+        t = str(payload.get("title") or "").strip()
+        if not t:
+            return jsonify({"ok": False, "error": "Title cannot be empty."}), 400
+        show.title = t[:300]
+    if "streaming_service" in payload:
+        show.streaming_service = _normalize_tv_service(payload.get("streaming_service"))
+    if "status" in payload:
+        st = str(payload.get("status") or "").strip().lower()
+        if st in MOVIE_STATUSES:
+            show.status = st
+    if "overview" in payload:
+        show.overview = str(payload.get("overview") or "")[:4000]
+    if "first_air_date" in payload:
+        show.first_air_date = str(payload.get("first_air_date") or "")[:10]
+    if "creator" in payload:
+        show.creator = str(payload.get("creator") or "")[:300]
+    if "genres" in payload:
+        show.genres = str(payload.get("genres") or "")[:300]
+    if "poster_url" in payload:
+        show.poster_url = str(payload.get("poster_url") or "")[:500]
+    if "notes" in payload:
+        show.notes = str(payload.get("notes") or "")[:4000]
+    if "seasons" in payload:
+        try:
+            show.seasons = int(payload["seasons"]) if payload["seasons"] not in (None, "") else None
+        except (TypeError, ValueError):
+            pass
+    if "episodes" in payload:
+        try:
+            show.episodes = int(payload["episodes"]) if payload["episodes"] not in (None, "") else None
+        except (TypeError, ValueError):
+            pass
+    if "personal_rating" in payload:
+        raw_r = payload["personal_rating"]
+        if raw_r in (None, ""):
+            show.personal_rating = None
+        else:
+            try:
+                val = float(raw_r)
+                show.personal_rating = max(0.5, min(5.0, round(val * 2.0) / 2.0))
+            except (TypeError, ValueError):
+                pass
+    ub.session.commit()
+    return jsonify({"ok": True, "show": _serialize_tv_show(show)})
+
+
+@spa.route("/api/v2/shows/<int:show_id>", methods=["DELETE"])
+@user_login_required
+def api_shows_delete(show_id: int):
+    if not (current_user.role_delete_books() or current_user.role_admin() or current_user.role_edit()):
+        abort(403)
+    show = ub.session.get(TvShow, show_id)
+    if show is None:
+        abort(404)
+    ub.session.delete(show)
+    ub.session.commit()
+    return jsonify({"ok": True})
+
+
+@spa.route("/api/v2/shows/lookup", methods=["GET"])
+@user_login_required
+def api_shows_lookup():
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"results": [], "fuzzy": False})
+    client = TMDBClient()
+    if not client.configured:
+        return jsonify({"results": [], "error": "TMDB API key/token not configured in .env."}), 400
+    try:
+        results, fuzzy = client.search_tv_fuzzy(q)
+        for item in results:
+            raw_poster = str(item.get("poster_url") or "").strip()
+            item["poster_proxy_url"] = (
+                f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
+                if raw_poster.startswith(("http://", "https://"))
+                else ""
+            )
+        return jsonify({"results": results, "fuzzy": fuzzy})
+    except Exception as exc:
+        return jsonify({"results": [], "error": str(exc)}), 400
+
+
+@spa.route("/api/v2/shows/lookup/<int:tmdb_id>", methods=["GET"])
+@user_login_required
+def api_shows_lookup_details(tmdb_id: int):
+    client = TMDBClient()
+    if not client.configured:
+        return jsonify({"ok": False, "error": "TMDB API key/token not configured in .env."}), 400
+    try:
+        detail = client.tv_details(tmdb_id)
+        raw_poster = str(detail.get("poster_url") or "").strip()
+        detail["poster_proxy_url"] = (
+            f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
+            if raw_poster.startswith(("http://", "https://"))
+            else ""
+        )
+        return jsonify({"ok": True, "show": detail})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400

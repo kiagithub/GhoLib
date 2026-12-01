@@ -277,7 +277,7 @@ export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
-            <Globe className="w-5 h-5 text-teal-400" /> Global Streaming Explorer
+            <Globe className="w-5 h-5 text-teal-400" /> Streaming Availability
             <span className="inline-flex items-center gap-1.5 ml-1">
               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/35">
                 Netflix

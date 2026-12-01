@@ -19,6 +19,7 @@ import {
   Settings,
   Sun,
   Tablet,
+  Tv,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -113,10 +114,17 @@ export function Layout({
           </span>
           {me && <span className="text-xs text-slate-400 tabular-nums shrink-0">{me.counts.movies}</span>}
         </NavLink>
+        <NavLink to="/shows" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
+          <span className="inline-flex items-center gap-2.5 min-w-0">
+            <Tv className="w-4 h-4 shrink-0" />
+            <span className="truncate">TV Shows</span>
+          </span>
+          {me && <span className="text-xs text-slate-400 tabular-nums shrink-0">{me.counts.shows ?? 0}</span>}
+        </NavLink>
         <NavLink to="/streaming" className={navLinkClass} onClick={() => setSidebarOpen(false)}>
           <span className="inline-flex items-center gap-2.5 min-w-0">
             <Globe className="w-4 h-4 shrink-0" />
-            <span className="truncate">Streaming</span>
+            <span className="truncate">Streaming Availability</span>
           </span>
         </NavLink>
         <NavLink to="/shelves" className={navLinkClass} onClick={() => setSidebarOpen(false)}>

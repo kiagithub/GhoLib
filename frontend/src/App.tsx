@@ -15,6 +15,7 @@ import { MovieDetailPage } from "./pages/MovieDetailPage";
 import { MoviesPage } from "./pages/MoviesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ShelvesPage } from "./pages/ShelvesPage";
+import { ShowsPage } from "./pages/ShowsPage";
 import { StreamingPage } from "./pages/StreamingPage";
 import { WishlistPage } from "./pages/WishlistPage";
 
@@ -130,6 +131,7 @@ export function App() {
             element={<MoviesPage key={refreshTick} onOpenAddMovie={() => setAddMovieOpen(true)} />}
           />
           <Route path="movies/:id" element={<MovieDetailPage me={me} onUpdated={refreshMe} />} />
+          <Route path="shows" element={<ShowsPage onUpdated={refreshMe} />} />
           <Route path="streaming" element={<StreamingPage onUpdated={refreshMe} />} />
           <Route
             path="kindle"

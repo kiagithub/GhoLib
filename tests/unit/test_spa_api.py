@@ -464,6 +464,60 @@ def test_tmdb_search_multi_fuzzy_fallback_recovers_from_typos(monkeypatch):
     assert results2[0]["media_type"] == "tv"
 
 
+def test_tv_show_model_and_tmdb_service_inference(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from cps.movie_library.metadata import TMDBClient
+    from cps.spa.models import TvShow
+
+    engine = create_engine("sqlite:///:memory:")
+    TvShow.__table__.create(engine)
+    Session = sessionmaker(bind=engine)
+    sess = Session()
+    show = TvShow(
+        title="Tokyo Vice",
+        first_air_date="2022-04-07",
+        seasons=2,
+        episodes=18,
+        streaming_service="HBO / Max",
+        status="watching",
+        personal_rating=4.5,
+    )
+    sess.add(show)
+    sess.commit()
+    d = show.to_dict()
+    assert d["title"] == "Tokyo Vice"
+    assert d["streaming_service"] == "HBO / Max"
+    assert d["release_year"] == "2022"
+    assert d["seasons"] == 2
+    assert d["personal_rating"] == 4.5
+    sess.close()
+
+    client = TMDBClient(api_key="test-key")
+    monkeypatch.setattr(
+        client,
+        "_get",
+        lambda endpoint, params=None: {
+            "id": 90282,
+            "name": "Tokyo Vice",
+            "first_air_date": "2022-04-07",
+            "number_of_seasons": 2,
+            "number_of_episodes": 18,
+            "created_by": [{"name": "J.T. Rogers"}],
+            "genres": [{"name": "Crime"}, {"name": "Drama"}],
+            "vote_average": 8.0,
+            "poster_path": "/tokyo.jpg",
+            "networks": [{"name": "HBO Max"}],
+            "watch/providers": {"results": {"US": {"flatrate": [{"provider_name": "Max"}]}}},
+        },
+    )
+    detail = client.tv_details(90282)
+    assert detail["title"] == "Tokyo Vice"
+    assert detail["streaming_service"] == "HBO / Max"
+    assert detail["seasons"] == 2
+    assert detail["creator"] == "J.T. Rogers"
+
+
 
 
 
