@@ -11,7 +11,7 @@ from sqlalchemy.orm import relationship
 
 from ..ub import Base
 
-CONTENT_TYPES = ("book", "audiobook", "movie")
+CONTENT_TYPES = ("book", "audiobook", "movie", "tv")
 STATUSES = ("pending", "approved", "rejected", "fulfilled", "cancelled")
 OPEN_STATUSES = ("pending", "approved")
 

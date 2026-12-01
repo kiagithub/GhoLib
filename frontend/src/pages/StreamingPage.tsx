@@ -207,15 +207,14 @@ export function StreamingPage({ onUpdated }: { onUpdated?: () => void }) {
   const handleAddToWishlist = async (hit: MultiHit) => {
     const key = `${hit.media_type}-${hit.tmdb_id}`;
     await apiPost("/api/v2/wishlist", {
-      content_type: "movie",
-      tmdb_id: hit.media_type === "movie" ? hit.tmdb_id : undefined,
+      content_type: hit.media_type === "tv" ? "tv" : "movie",
+      tmdb_id: hit.tmdb_id,
       title: hit.title,
       release_date: hit.release_date,
       overview: hit.overview,
       cover_url: hit.poster_url,
       metadata_provider: "tmdb",
       metadata_id: String(hit.tmdb_id),
-      note: hit.media_type === "tv" ? "TV Show (from Streaming Explorer)" : "",
     });
     setWishlistAdded((prev) => ({ ...prev, [key]: true }));
     onUpdated?.();

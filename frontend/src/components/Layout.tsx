@@ -138,8 +138,10 @@ export function Layout({
             <Bookmark className="w-4 h-4 shrink-0" />
             <span className="truncate">Wishlist</span>
           </span>
-          {me && me.counts.wishlist_open > 0 && (
-            <span className="text-xs text-amber-300 tabular-nums shrink-0">{me.counts.wishlist_open}</span>
+          {me && (me.counts.wishlist_total ?? me.counts.wishlist_open) > 0 && (
+            <span className="text-xs text-amber-300 tabular-nums shrink-0">
+              {me.counts.wishlist_total ?? me.counts.wishlist_open}
+            </span>
           )}
         </NavLink>
         {kindleConnected && (

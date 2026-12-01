@@ -115,8 +115,8 @@ export function HomePage({
               <strong>{me?.counts.books ?? 0}</strong> books ({me?.counts.calibre_books ?? 0} ebooks ·{" "}
               {me?.counts.personal_books ?? 0} personal) · <strong>{me?.counts.movies ?? 0}</strong> movies ·{" "}
               <strong>{me?.counts.shows ?? 0}</strong> TV shows ·{" "}
-              <strong>{me?.counts.wishlist_open ?? 0}</strong> open wishlist{" "}
-              {me?.counts.wishlist_open === 1 ? "item" : "items"}
+              <strong>{me?.counts.wishlist_total ?? me?.counts.wishlist_open ?? 0}</strong> wishlist{" "}
+              {(me?.counts.wishlist_total ?? me?.counts.wishlist_open) === 1 ? "item" : "items"}
             </p>
           </div>
         </div>
@@ -206,9 +206,11 @@ export function HomePage({
         >
           <div>
             <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Wishlist</div>
-            <div className="text-2xl font-bold text-white mt-0.5">{me?.counts.wishlist_open ?? "—"}</div>
+            <div className="text-2xl font-bold text-white mt-0.5">
+              {me?.counts.wishlist_total ?? me?.counts.wishlist_open ?? "—"}
+            </div>
           </div>
-          <span className="text-xs text-slate-400 font-medium">Open</span>
+          <span className="text-xs text-slate-400 font-medium">Total</span>
         </Link>
       </div>
 

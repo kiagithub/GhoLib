@@ -16,6 +16,7 @@ export interface LibraryCounts {
   personal_books: number;
   movies: number;
   shows?: number;
+  wishlist_total?: number;
   wishlist_open: number;
   highlights?: number;
 }

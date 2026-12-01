@@ -335,6 +335,7 @@ def api_me():
     personal_count = ub.session.query(ExternalBook).count()
     movies_count = ub.session.query(Movie).count()
     shows_count = ub.session.query(TvShow).count()
+    wishlist_total = ub.session.query(MediaRequest).count()
     wishlist_open = ub.session.query(MediaRequest).filter(MediaRequest.status.in_(("pending", "approved"))).count()
     highlights_count = ub.session.query(BookHighlight).count()
     kindle_mail = (getattr(current_user, "kindle_mail", "") or "").strip()
@@ -359,6 +360,7 @@ def api_me():
                 "personal_books": personal_count,
                 "movies": movies_count,
                 "shows": shows_count,
+                "wishlist_total": wishlist_total,
                 "wishlist_open": wishlist_open,
                 "highlights": highlights_count,
             },
@@ -1389,7 +1391,7 @@ def api_locations():
 def _serialize_wishlist_item(r: MediaRequest) -> dict[str, Any]:
     authors = r.authors or []
     director = (r.director or "").strip()
-    creator = director if r.content_type == "movie" else ", ".join(authors)
+    creator = director if r.content_type in ("movie", "tv") else ", ".join(authors)
     raw_cover = (r.cover_url or "").strip()
     idents = r.identifiers or {}
     return {
@@ -1409,6 +1411,7 @@ def _serialize_wishlist_item(r: MediaRequest) -> dict[str, Any]:
         "release_date": str(idents.get("release_date") or idents.get("pubdate") or ""),
         "overview": str(idents.get("overview") or ""),
         "publisher": str(idents.get("publisher") or ""),
+        "streaming_service": str(idents.get("streaming_service") or ""),
         "metadata_provider": r.metadata_provider or "",
         "metadata_id": r.metadata_id or "",
         "metadata_url": r.metadata_url or "",
@@ -1432,7 +1435,7 @@ def api_wishlist_create():
     if not title:
         return jsonify({"ok": False, "error": "Title is required."}), 400
     content_type = str(payload.get("content_type") or "book").strip().lower()
-    if content_type not in ("book", "audiobook", "movie"):
+    if content_type not in ("book", "audiobook", "movie", "tv"):
         content_type = "book"
 
     authors_raw = payload.get("authors")
@@ -1440,10 +1443,10 @@ def api_wishlist_create():
         authors = [str(a).strip() for a in authors_raw if str(a).strip()]
     else:
         creator_str = str(payload.get("authors_or_director") or "").strip()
-        authors = [a.strip() for a in creator_str.split(",") if a.strip()] if (creator_str and content_type != "movie") else []
+        authors = [a.strip() for a in creator_str.split(",") if a.strip()] if (creator_str and content_type not in ("movie", "tv")) else []
 
     director = str(payload.get("director") or "").strip()[:300]
-    if not director and content_type == "movie":
+    if not director and content_type in ("movie", "tv"):
         director = str(payload.get("authors_or_director") or "").strip()[:300]
 
     identifiers = dict(payload.get("identifiers") or {}) if isinstance(payload.get("identifiers"), dict) else {}
@@ -1453,7 +1456,7 @@ def api_wishlist_create():
     metadata_url = str(payload.get("metadata_url") or "").strip()[:1000]
     note = str(payload.get("note") or payload.get("notes") or "").strip()[:2000]
 
-    # Enrich movie from TMDB details if tmdb_id was chosen from online search
+    # Enrich movie or TV show from TMDB details if tmdb_id was chosen from online search
     tmdb_id = payload.get("tmdb_id") or identifiers.get("tmdb_id")
     if content_type == "movie" and tmdb_id:
         try:
@@ -1476,6 +1479,29 @@ def api_wishlist_create():
                         identifiers["overview"] = str(details["overview"])[:2000]
         except Exception as exc:
             log.debug("TMDB enrichment for wishlist item skipped: %s", exc)
+    elif content_type == "tv" and tmdb_id:
+        try:
+            client = TMDBClient()
+            if client.configured:
+                details = client.tv_details(int(tmdb_id))
+                if details:
+                    title = str(details.get("title") or title)[:300]
+                    director = str(details.get("creator") or director)[:300]
+                    cover_url = str(details.get("poster_url") or cover_url)[:2000]
+                    metadata_provider = "tmdb"
+                    metadata_id = str(details.get("tmdb_id") or tmdb_id)
+                    metadata_url = f"https://www.themoviedb.org/tv/{metadata_id}"
+                    identifiers["tmdb_id"] = metadata_id
+                    if details.get("first_air_date"):
+                        identifiers["release_date"] = str(details["first_air_date"])
+                    if details.get("overview"):
+                        identifiers["overview"] = str(details["overview"])[:2000]
+                    if details.get("streaming_service"):
+                        identifiers["streaming_service"] = str(details["streaming_service"])
+                    if details.get("seasons") is not None:
+                        identifiers["seasons"] = str(details["seasons"])
+        except Exception as exc:
+            log.debug("TMDB TV enrichment for wishlist item skipped: %s", exc)
 
     if payload.get("overview") and "overview" not in identifiers:
         identifiers["overview"] = re.sub(r"<[^>]+>", " ", str(payload["overview"])).strip()[:2000]

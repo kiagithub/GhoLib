@@ -11,6 +11,7 @@ import {
   Save,
   Search,
   Trash2,
+  Tv,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -32,6 +33,7 @@ interface WishlistItem {
   release_date: string;
   overview: string;
   publisher: string;
+  streaming_service?: string;
   metadata_provider: string;
   metadata_id: string;
   metadata_url: string;
@@ -66,17 +68,18 @@ interface MovieSearchHit {
 export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
   const [items, setItems] = useState<WishlistItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filterTab, setFilterTab] = useState<"all" | "book" | "movie">("all");
+  const [filterTab, setFilterTab] = useState<"all" | "book" | "movie" | "tv">("all");
   const [selectedItem, setSelectedItem] = useState<WishlistItem | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [movingToLib, setMovingToLib] = useState(false);
 
-  const [searchKind, setSearchKind] = useState<"book" | "movie">("book");
+  const [searchKind, setSearchKind] = useState<"book" | "movie" | "tv">("book");
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [bookHits, setBookHits] = useState<BookSearchHit[]>([]);
   const [movieHits, setMovieHits] = useState<MovieSearchHit[]>([]);
+  const [tvHits, setTvHits] = useState<MovieSearchHit[]>([]);
   const [searchError, setSearchError] = useState("");
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
@@ -101,8 +104,12 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
     load();
   }, [load]);
 
-  const bookItems = useMemo(() => items.filter((i) => i.content_type !== "movie"), [items]);
+  const bookItems = useMemo(
+    () => items.filter((i) => i.content_type !== "movie" && i.content_type !== "tv"),
+    [items]
+  );
   const movieItems = useMemo(() => items.filter((i) => i.content_type === "movie"), [items]);
+  const tvItems = useMemo(() => items.filter((i) => i.content_type === "tv"), [items]);
 
   const openDetail = (item: WishlistItem) => {
     setSelectedItem(item);
@@ -117,6 +124,7 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
     setStatusMsg("");
     setBookHits([]);
     setMovieHits([]);
+    setTvHits([]);
     try {
       if (searchKind === "book") {
         const res = await apiGet<{ results: BookSearchHit[] }>(
@@ -124,13 +132,20 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
         );
         setBookHits(res.results || []);
         if (!res.results?.length) setSearchError("No online book matches found.");
-      } else {
+      } else if (searchKind === "movie") {
         const res = await apiGet<{ results: MovieSearchHit[]; error?: string }>(
           `/api/v2/search/movies?q=${encodeURIComponent(query.trim())}`
         );
         if (res.error) setSearchError(res.error);
         setMovieHits(res.results || []);
         if (!res.error && !res.results?.length) setSearchError("No TMDB movie matches found.");
+      } else {
+        const res = await apiGet<{ results: MovieSearchHit[]; error?: string }>(
+          `/api/v2/shows/lookup?q=${encodeURIComponent(query.trim())}`
+        );
+        if (res.error) setSearchError(res.error);
+        setTvHits(res.results || []);
+        if (!res.error && !res.results?.length) setSearchError("No TMDB TV show matches found.");
       }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Online search failed");
@@ -185,6 +200,32 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
       });
       setStatusMsg(`Added "${hit.title}" to Movies wishlist with TMDB metadata.`);
       setMovieHits([]);
+      setQuery("");
+      load();
+      onUpdated?.();
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Could not add to wishlist");
+    } finally {
+      setAddingKey(null);
+    }
+  };
+
+  const handleAddTvHit = async (hit: MovieSearchHit, key: string) => {
+    setAddingKey(key);
+    setSearchError("");
+    try {
+      await apiPost("/api/v2/wishlist", {
+        content_type: "tv",
+        tmdb_id: hit.tmdb_id,
+        title: hit.title,
+        release_date: hit.release_date,
+        overview: hit.overview,
+        cover_url: hit.poster_url,
+        metadata_provider: "tmdb",
+        metadata_id: String(hit.tmdb_id),
+      });
+      setStatusMsg(`Added "${hit.title}" to TV Shows wishlist with TMDB metadata.`);
+      setTvHits([]);
       setQuery("");
       load();
       onUpdated?.();
@@ -257,6 +298,18 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
           media_format: "Blu-ray",
           notes: item.note,
         });
+      } else if (item.content_type === "tv") {
+        await apiPost("/api/v2/shows", {
+          title: item.title,
+          tmdb_id: item.identifiers?.tmdb_id || item.metadata_id || undefined,
+          creator: item.director,
+          first_air_date: item.release_date,
+          overview: item.overview,
+          poster_url: item.cover_url,
+          streaming_service: item.streaming_service || item.identifiers?.streaming_service || "HBO / Max",
+          seasons: item.identifiers?.seasons ? Number(item.identifiers.seasons) : null,
+          notes: item.note,
+        });
       } else {
         await apiPost("/api/v2/books/personal", {
           title: item.title,
@@ -282,12 +335,18 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
     }
   };
 
-  const renderWishlistSection = (sectionTitle: string, list: WishlistItem[], isMovie: boolean) => {
+  const renderWishlistSection = (sectionTitle: string, list: WishlistItem[], kind: "book" | "movie" | "tv") => {
     if (list.length === 0) return null;
     return (
       <section className="space-y-2.5">
         <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-          {isMovie ? <Film className="w-4 h-4 text-teal-400" /> : <BookOpen className="w-4 h-4 text-amber-400" />}
+          {kind === "movie" ? (
+            <Film className="w-4 h-4 text-teal-400" />
+          ) : kind === "tv" ? (
+            <Tv className="w-4 h-4 text-violet-400" />
+          ) : (
+            <BookOpen className="w-4 h-4 text-amber-400" />
+          )}
           {sectionTitle} ({list.length})
         </h2>
         <div className="rounded-xl bg-[#162133]/85 border border-slate-700/60 divide-y divide-slate-800/80 overflow-hidden">
@@ -316,8 +375,10 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
                         className="w-full h-full object-cover"
                         onError={() => setFailedImgs((p) => ({ ...p, [imgKey]: true }))}
                       />
-                    ) : isMovie ? (
+                    ) : kind === "movie" ? (
                       <Film className="w-4 h-4 text-teal-300" />
+                    ) : kind === "tv" ? (
+                      <Tv className="w-4 h-4 text-violet-300" />
                     ) : (
                       <BookOpen className="w-4 h-4 text-amber-300" />
                     )}
@@ -331,7 +392,12 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
                       {item.title}
                     </div>
                     <div className="text-xs text-slate-400 truncate flex items-center gap-1.5">
-                      <span>{item.authors_or_director || (isMovie ? "Movie" : "Book")}</span>
+                      <span>{item.authors_or_director || (kind === "movie" ? "Movie" : kind === "tv" ? "TV Show" : "Book")}</span>
+                      {item.streaming_service && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-500/20 text-violet-300 border border-violet-500/35">
+                          {item.streaming_service}
+                        </span>
+                      )}
                       {item.release_date && <span>· {item.release_date.slice(0, 4)}</span>}
                     </div>
                     {item.overview && (
@@ -379,12 +445,12 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
             <Bookmark className="w-5 h-5 text-amber-400" /> Wishlist
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Search online book databases or TMDB to add books &amp; movies, then click any item for full details.
+            Search online book databases or TMDB to add books, movies &amp; TV shows, then click any item for full details.
           </p>
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="inline-flex rounded-lg bg-[#162133] border border-slate-700/70 p-0.5 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg bg-[#162133] border border-slate-700/70 p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setFilterTab("all")}
@@ -412,6 +478,15 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
           >
             <Film className="w-3.5 h-3.5" /> Movies ({movieItems.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setFilterTab("tv")}
+            className={`h-8 px-3 rounded-md inline-flex items-center gap-1.5 font-medium transition-colors ${
+              filterTab === "tv" ? "bg-violet-400 text-slate-950 font-semibold" : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Tv className="w-3.5 h-3.5" /> TV Shows ({tvItems.length})
+          </button>
         </div>
       </div>
 
@@ -424,6 +499,7 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
               onClick={() => {
                 setSearchKind("book");
                 setMovieHits([]);
+                setTvHits([]);
                 setSearchError("");
               }}
               className={`h-8 px-3 rounded-md inline-flex items-center gap-1.5 font-medium transition-colors ${
@@ -437,6 +513,7 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
               onClick={() => {
                 setSearchKind("movie");
                 setBookHits([]);
+                setTvHits([]);
                 setSearchError("");
               }}
               className={`h-8 px-3 rounded-md inline-flex items-center gap-1.5 font-medium transition-colors ${
@@ -444,6 +521,20 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
               }`}
             >
               <Film className="w-3.5 h-3.5" /> Movie
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchKind("tv");
+                setBookHits([]);
+                setMovieHits([]);
+                setSearchError("");
+              }}
+              className={`h-8 px-3 rounded-md inline-flex items-center gap-1.5 font-medium transition-colors ${
+                searchKind === "tv" ? "bg-violet-400 text-slate-950 font-semibold" : "text-slate-300 hover:text-white"
+              }`}
+            >
+              <Tv className="w-3.5 h-3.5" /> TV Show
             </button>
           </div>
 
@@ -456,7 +547,9 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
               placeholder={
                 searchKind === "book"
                   ? "Search books by title, author, or ISBN..."
-                  : "Search movies on TMDB..."
+                  : searchKind === "tv"
+                    ? "Search TV shows on TMDB..."
+                    : "Search movies on TMDB..."
               }
               className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#0f1726] border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/70"
             />
@@ -494,7 +587,7 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
               type="text"
               value={manualCreator}
               onChange={(e) => setManualCreator(e.target.value)}
-              placeholder={searchKind === "movie" ? "Director" : "Author"}
+              placeholder={searchKind === "movie" ? "Director" : searchKind === "tv" ? "Creator" : "Author"}
               className="flex-1 min-w-[160px] h-8 px-3 rounded-lg bg-[#0f1726] border border-slate-700 text-white"
             />
             <button
@@ -613,6 +706,58 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
             })}
           </div>
         )}
+        {/* TV Show Search Results */}
+        {tvHits.length > 0 && (
+          <div className="pt-2 border-t border-slate-700/60 space-y-2 max-h-80 overflow-y-auto">
+            <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              TMDB TV Show Matches ({tvHits.length})
+            </div>
+            {tvHits.map((hit) => {
+              const key = `tv-${hit.tmdb_id}`;
+              return (
+                <div
+                  key={key}
+                  className="flex items-center gap-3 p-2.5 rounded-lg bg-[#0f1726]/80 border border-slate-700/60"
+                >
+                  <div className="w-10 h-14 shrink-0 rounded bg-slate-900 overflow-hidden border border-slate-700/60">
+                    {hit.poster_proxy_url && !failedImgs[key] ? (
+                      <img
+                        src={hit.poster_proxy_url}
+                        alt={hit.title}
+                        className="w-full h-full object-cover"
+                        onError={() => setFailedImgs((p) => ({ ...p, [key]: true }))}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-600">
+                        <Tv className="w-4 h-4" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {hit.title}{" "}
+                      {hit.release_date && (
+                        <span className="text-slate-400 font-normal">({hit.release_date.slice(0, 4)})</span>
+                      )}
+                    </div>
+                    {hit.overview && (
+                      <p className="text-[11px] text-slate-400 line-clamp-2 mt-0.5">{hit.overview}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={addingKey !== null}
+                    onClick={() => handleAddTvHit(hit, key)}
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-violet-400 hover:bg-violet-300 text-slate-950 font-semibold text-xs shrink-0 disabled:opacity-60"
+                  >
+                    {addingKey === key ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                    Add
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Categorized Wishlist Items */}
@@ -621,14 +766,16 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
       ) : items.length === 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400 space-y-2">
           <GhoLibEmoji name="sleeping" className="w-16 h-16 mx-auto" />
-          <div>Your wishlist is empty. Search above to add a book or movie!</div>
+          <div>Your wishlist is empty. Search above to add a book, movie, or TV show!</div>
         </div>
       ) : (
         <div className="space-y-5">
           {(filterTab === "all" || filterTab === "book") &&
-            renderWishlistSection("Books Wishlist", bookItems, false)}
+            renderWishlistSection("Books Wishlist", bookItems, "book")}
           {(filterTab === "all" || filterTab === "movie") &&
-            renderWishlistSection("Movies Wishlist", movieItems, true)}
+            renderWishlistSection("Movies Wishlist", movieItems, "movie")}
+          {(filterTab === "all" || filterTab === "tv") &&
+            renderWishlistSection("TV Shows Wishlist", tvItems, "tv")}
           {filterTab === "book" && bookItems.length === 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
               No books in your wishlist yet.
@@ -637,6 +784,11 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
           {filterTab === "movie" && movieItems.length === 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
               No movies in your wishlist yet.
+            </div>
+          )}
+          {filterTab === "tv" && tvItems.length === 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+              No TV shows in your wishlist yet.
             </div>
           )}
         </div>
@@ -664,20 +816,35 @@ export function WishlistPage({ onUpdated }: { onUpdated?: () => void }) {
                     />
                   ) : selectedItem.content_type === "movie" ? (
                     <Film className="w-8 h-8 text-teal-400/70" />
+                  ) : selectedItem.content_type === "tv" ? (
+                    <Tv className="w-8 h-8 text-violet-400/70" />
                   ) : (
                     <BookOpen className="w-8 h-8 text-amber-400/70" />
                   )}
                 </div>
                 <div className="min-w-0 space-y-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${
-                      selectedItem.content_type === "movie"
-                        ? "bg-teal-400/15 text-teal-200 border-teal-400/35"
-                        : "bg-amber-400/15 text-amber-200 border-amber-400/35"
-                    }`}
-                  >
-                    {selectedItem.content_type === "movie" ? "Movie" : "Book"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${
+                        selectedItem.content_type === "movie"
+                          ? "bg-teal-400/15 text-teal-200 border-teal-400/35"
+                          : selectedItem.content_type === "tv"
+                            ? "bg-violet-400/15 text-violet-200 border-violet-400/35"
+                            : "bg-amber-400/15 text-amber-200 border-amber-400/35"
+                      }`}
+                    >
+                      {selectedItem.content_type === "movie"
+                        ? "Movie"
+                        : selectedItem.content_type === "tv"
+                          ? "TV Show"
+                          : "Book"}
+                    </span>
+                    {selectedItem.streaming_service && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/20 text-violet-200 border border-violet-500/40">
+                        {selectedItem.streaming_service}
+                      </span>
+                    )}
+                  </div>
                   <h2 className="text-lg font-bold text-white leading-snug">{selectedItem.title}</h2>
                   {selectedItem.authors_or_director && (
                     <p className="text-xs font-medium text-amber-200/90">{selectedItem.authors_or_director}</p>
