@@ -1,4 +1,4 @@
-import { FileText, Layers, Loader2, Plus, RefreshCw, Search } from "lucide-react";
+import { FileText, Layers, Loader2, Plus, RefreshCw, Search, Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiGet, apiPost, type BookCard } from "../api";
@@ -15,11 +15,15 @@ export function BooksPage({
   const [books, setBooks] = useState<BookCard[]>([]);
   const [missingCovers, setMissingCovers] = useState(0);
   const [missingPages, setMissingPages] = useState(0);
+  const [missingRatings, setMissingRatings] = useState(0);
   const [fetchingPages, setFetchingPages] = useState(false);
+  const [fetchingRatings, setFetchingRatings] = useState(false);
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<"all" | "calibre" | "personal">("all");
   const [statusFilter, setStatusFilter] = useState("");
-  const [sort, setSort] = useState<"recent" | "title" | "pages_asc" | "pages_desc">("recent");
+  const [sort, setSort] = useState<"recent" | "title" | "rating_desc" | "rating_asc" | "pages_asc" | "pages_desc">(
+    "recent"
+  );
   const [groupEditions, setGroupEditions] = useState(true);
   const [msg, setMsg] = useState("");
   const q = searchParams.get("q") || "";
@@ -32,11 +36,14 @@ export function BooksPage({
       group: groupEditions ? "1" : "0",
     });
     if (statusFilter) params.set("status", statusFilter);
-    apiGet<{ books: BookCard[]; missing_covers?: number; missing_pages?: number }>(`/api/v2/books?${params.toString()}`)
+    apiGet<{ books: BookCard[]; missing_covers?: number; missing_pages?: number; missing_ratings?: number }>(
+      `/api/v2/books?${params.toString()}`
+    )
       .then((res) => {
         setBooks(res.books);
         setMissingCovers(res.missing_covers || 0);
         setMissingPages(res.missing_pages || 0);
+        setMissingRatings(res.missing_ratings || 0);
       })
       .finally(() => setLoading(false));
   }, [source, sort, statusFilter, groupEditions]);
@@ -68,15 +75,29 @@ export function BooksPage({
 
   const handleFetchPageCounts = async () => {
     setFetchingPages(true);
-    setMsg("Estimating & fetching page counts from eBooks and Open Library...");
+    setMsg("Counting pages from eBooks (ADE/APNX/CBZ/PDF), Google Books & Open Library...");
     try {
-      const res = await apiPost<{ message: string }>("/api/v2/books/fetch-page-counts");
+      const res = await apiPost<{ message: string }>("/api/v2/books/fetch-page-counts", { algorithm: "ade" });
       setMsg(res.message);
       loadBooks();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Could not fetch page counts.");
     } finally {
       setFetchingPages(false);
+    }
+  };
+
+  const handleFetchRatings = async () => {
+    setFetchingRatings(true);
+    setMsg("Fetching community ratings from Open Library & Google Books...");
+    try {
+      const res = await apiPost<{ message: string }>("/api/v2/books/fetch-ratings");
+      setMsg(res.message);
+      loadBooks();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not fetch ratings.");
+    } finally {
+      setFetchingRatings(false);
     }
   };
 
@@ -131,11 +152,15 @@ export function BooksPage({
 
           <select
             value={sort}
-            onChange={(e) => setSort(e.target.value as "recent" | "title" | "pages_asc" | "pages_desc")}
+            onChange={(e) =>
+              setSort(e.target.value as "recent" | "title" | "rating_desc" | "rating_asc" | "pages_asc" | "pages_desc")
+            }
             className="h-9 px-2.5 rounded-lg bg-[#162133] border border-slate-700/70 text-xs text-slate-200"
           >
             <option value="recent">Recent</option>
             <option value="title">Title A–Z</option>
+            <option value="rating_desc">Highest Rated</option>
+            <option value="rating_asc">Lowest Rated</option>
             <option value="pages_asc">Shortest First (Pages)</option>
             <option value="pages_desc">Longest First (Pages)</option>
           </select>
@@ -158,7 +183,7 @@ export function BooksPage({
               type="button"
               disabled={fetchingPages}
               onClick={handleFetchPageCounts}
-              title="Count pages from local EPUB/PDF files & Open Library"
+              title="Count pages from local EPUB/CBZ/PDF files, Google Books & Open Library"
               className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg bg-[#162133] hover:bg-slate-800 text-sky-300 text-xs font-medium leading-none whitespace-nowrap border border-sky-400/35 shrink-0 disabled:opacity-60"
             >
               {fetchingPages ? (
@@ -167,6 +192,23 @@ export function BooksPage({
                 <FileText className="w-3.5 h-3.5 shrink-0" />
               )}
               Count Pages ({missingPages})
+            </button>
+          )}
+
+          {missingRatings > 0 && (
+            <button
+              type="button"
+              disabled={fetchingRatings}
+              onClick={handleFetchRatings}
+              title="Fetch book ratings from Open Library & Google Books"
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg bg-[#162133] hover:bg-slate-800 text-amber-300 text-xs font-medium leading-none whitespace-nowrap border border-amber-400/35 shrink-0 disabled:opacity-60"
+            >
+              {fetchingRatings ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Star className="w-3.5 h-3.5 shrink-0" />
+              )}
+              Fetch Ratings ({missingRatings})
             </button>
           )}
 

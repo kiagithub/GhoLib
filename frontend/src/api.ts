@@ -78,6 +78,8 @@ export interface BookCard {
   authors: string[];
   formats: string[];
   rating: number | null;
+  ratings_count?: number | null;
+  rating_source?: string;
   page_count?: number | null;
   has_cover: boolean;
   cover_url: string | null;

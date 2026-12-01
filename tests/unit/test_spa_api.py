@@ -518,6 +518,62 @@ def test_tv_show_model_and_tmdb_service_inference(monkeypatch):
     assert detail["creator"] == "J.T. Rogers"
 
 
+def test_count_pages_ade_cbz_and_book_rating_model(tmp_path, monkeypatch):
+    import zipfile
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from cps.spa.models import BookRating
+    from cps.spa.service import estimate_pages_from_ebook_file, fetch_online_book_rating
+
+    # ADE algorithm on EPUB
+    epub = tmp_path / "ade_sample.epub"
+    with zipfile.ZipFile(epub, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("OEBPS/ch1.xhtml", "<html><body>" + ("hello world " * 400) + "</body></html>")
+        zf.writestr("OEBPS/ch2.xhtml", "<html><body>" + ("another chapter " * 400) + "</body></html>")
+    ade_pages, ade_src = estimate_pages_from_ebook_file(epub, algorithm="ade")
+    assert ade_src == "ade"
+    assert ade_pages and ade_pages >= 2
+
+    # CBZ comic page count
+    cbz = tmp_path / "comic.cbz"
+    with zipfile.ZipFile(cbz, "w") as zf:
+        for i in range(1, 6):
+            zf.writestr(f"page_{i:02d}.jpg", b"\xff\xd8\xff\xe0")
+        zf.writestr("ComicInfo.xml", "<ComicInfo/>")
+    cbz_pages, cbz_src = estimate_pages_from_ebook_file(cbz)
+    assert cbz_src == "cbz"
+    assert cbz_pages == 5
+
+    # BookRating SQLite roundtrip
+    engine = create_engine("sqlite:///:memory:")
+    BookRating.__table__.create(engine)
+    Session = sessionmaker(bind=engine)
+    sess = Session()
+    rec = BookRating(media_kind="calibre", item_id=42, rating=4.4, ratings_count=1280, source="openlibrary")
+    sess.add(rec)
+    sess.commit()
+    fetched = sess.query(BookRating).filter_by(media_kind="calibre", item_id=42).first()
+    assert fetched is not None
+    assert fetched.rating == 4.4
+    assert fetched.ratings_count == 1280
+    sess.close()
+
+    # Online rating fetcher (Open Library)
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"docs": [{"title": "Dune", "ratings_average": 4.32, "ratings_count": 5120}]}
+
+    import requests
+
+    monkeypatch.setattr(requests, "get", lambda *a, **kw: FakeResp())
+    rating, cnt, src = fetch_online_book_rating("Dune", ["Frank Herbert"])
+    assert rating == 4.3
+    assert cnt == 5120
+    assert src == "openlibrary"
+
+
 
 
 

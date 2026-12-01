@@ -295,11 +295,30 @@ export function BookDetailPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200">
-            {book.rating !== null && (
-              <span className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-[#0f1726]/80 text-amber-300 font-semibold leading-none border border-slate-700/60">
-                <Star className="w-3.5 h-3.5 fill-amber-300 shrink-0" /> {book.rating.toFixed(1)}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={async () => {
+                const raw = window.prompt(
+                  "Enter rating (0.5 to 5.0, leave empty to clear):",
+                  book.rating !== null ? String(book.rating) : ""
+                );
+                if (raw === null) return;
+                try {
+                  const res = await apiPut<{ rating: number | null }>(
+                    `/api/v2/books/${book.source}/${book.id}/rating`,
+                    { rating: raw.trim() ? Number(raw.trim()) : null }
+                  );
+                  setBook((prev) => (prev ? { ...prev, rating: res.rating } : prev));
+                } catch (err) {
+                  setStatusMsg(err instanceof Error ? err.message : "Could not update rating");
+                }
+              }}
+              title="Click to edit rating"
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-[#0f1726]/80 hover:bg-slate-800 text-amber-300 font-semibold leading-none border border-slate-700/60"
+            >
+              <Star className={`w-3.5 h-3.5 shrink-0 ${book.rating !== null ? "fill-amber-300" : ""}`} />
+              {book.rating !== null ? book.rating.toFixed(1) : "+ Rate"}
+            </button>
             <button
               type="button"
               onClick={async () => {

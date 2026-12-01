@@ -464,25 +464,50 @@ def read_calibre_custom_pages(library_root: Path | str | None) -> dict[int, int]
         return {}
 
 
-def estimate_pages_from_ebook_file(file_path: Path) -> tuple[int | None, str]:
-    """Estimate page count locally from EPUB, PDF, or TXT (Calibre Count Pages ~275 words/page standard)."""
+def estimate_pages_from_ebook_file(file_path: Path, algorithm: str = "apnx") -> tuple[int | None, str]:
+    """Estimate page count locally from EPUB, CBZ, PDF, or TXT (inspired by Calibre Count Pages plugin).
+
+    Supported EPUB algorithms:
+    - 'apnx' (default): ~275 words/page (Kindle APNX / paperback standard)
+    - 'ade': Adobe Digital Editions (ceil(compressed_size / 1024) per XHTML document)
+    """
     if not file_path or not file_path.is_file():
         return None, ""
     ext = file_path.suffix.lstrip(".").lower()
+    algo = (algorithm or "apnx").strip().lower()
     try:
         if ext == "epub":
+            import math
             import zipfile
 
-            words = 0
             with zipfile.ZipFile(file_path, "r") as zf:
+                if algo == "ade":
+                    ade_pages = 0
+                    for info in zf.infolist():
+                        low = info.filename.lower()
+                        if low.endswith((".xhtml", ".html", ".htm")) and info.compress_size > 0:
+                            ade_pages += max(1, math.ceil(info.compress_size / 1024.0))
+                    if ade_pages > 0:
+                        return ade_pages, "ade"
+                words = 0
                 for name in zf.namelist():
                     low = name.lower()
                     if low.endswith((".xhtml", ".html", ".htm")):
                         raw = zf.read(name).decode("utf-8", errors="ignore")
                         text = _re.sub(r"<[^>]+>", " ", raw)
                         words += len(text.split())
-            if words > 50:
-                return max(1, int(round(words / 275.0))), "epub"
+                if words > 50:
+                    return max(1, int(round(words / 275.0))), "epub"
+        elif ext == "cbz":
+            import zipfile
+
+            with zipfile.ZipFile(file_path, "r") as zf:
+                imgs = [
+                    n for n in zf.namelist()
+                    if not n.endswith("/") and n.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+                ]
+            if imgs:
+                return len(imgs), "cbz"
         elif ext == "pdf":
             raw = file_path.read_bytes()
             pages = len(_re.findall(rb"/Type\s*/Page\b", raw))
@@ -498,14 +523,52 @@ def estimate_pages_from_ebook_file(file_path: Path) -> tuple[int | None, str]:
     return None, ""
 
 
+def _google_books_volume_info(title: str, authors: list[str] | None = None, isbn: str = "") -> dict[str, Any]:
+    """Fetch top matching Google Books volumeInfo (free, no API key needed for basic queries)."""
+    import requests as _requests
+
+    core = search_core_title(title or "")
+    first_author = (authors[0].strip() if authors else "")
+    clean_isbn = _re.sub(r"[^0-9Xx]", "", isbn or "")
+    if not core and not clean_isbn:
+        return {}
+    q = f"isbn:{clean_isbn}" if clean_isbn else (f'intitle:"{core}" inauthor:"{first_author}"' if first_author else f'intitle:"{core}"')
+    try:
+        resp = _requests.get(
+            "https://www.googleapis.com/books/v1/volumes",
+            params={"q": q, "maxResults": 3},
+            headers={"User-Agent": "GhoLib/1.0"},
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            items = resp.json().get("items") or []
+            for item in items:
+                vi = item.get("volumeInfo")
+                if isinstance(vi, dict) and (vi.get("pageCount") or vi.get("averageRating")):
+                    return vi
+            if items and isinstance(items[0].get("volumeInfo"), dict):
+                return items[0]["volumeInfo"]
+    except Exception:
+        pass
+    return {}
+
+
 def fetch_online_page_count(title: str, authors: list[str] | None = None, isbn: str = "") -> tuple[int | None, str]:
-    """Look up median page count from Open Library (free, fast, works great for KFX & physical books)."""
+    """Look up page count from Google Books & Open Library (works great for KFX & physical books)."""
     import requests as _requests
 
     core = search_core_title(title or "")
     first_author = (authors[0].strip() if authors else "")
     if not core and not isbn:
         return None, ""
+
+    # 1. Google Books (high coverage for both ebooks and physical editions)
+    vi = _google_books_volume_info(title, authors, isbn)
+    gb_pages = vi.get("pageCount")
+    if isinstance(gb_pages, (int, float)) and 10 <= int(gb_pages) <= 5000:
+        return int(gb_pages), "google_books"
+
+    # 2. Open Library median page count fallback
     try:
         params: dict[str, Any] = {"fields": "title,number_of_pages_median", "limit": 5}
         if isbn:
@@ -529,3 +592,51 @@ def fetch_online_page_count(title: str, authors: list[str] | None = None, isbn: 
     except Exception:
         pass
     return None, ""
+
+
+def fetch_online_book_rating(
+    title: str,
+    authors: list[str] | None = None,
+    isbn: str = "",
+) -> tuple[float | None, int | None, str]:
+    """Look up community book rating (0.5..5.0) & vote count from Open Library & Google Books."""
+    import requests as _requests
+
+    core = search_core_title(title or "")
+    first_author = (authors[0].strip() if authors else "")
+    if not core and not isbn:
+        return None, None, ""
+
+    # 1. Open Library (includes community ratings_average + ratings_count)
+    try:
+        params: dict[str, Any] = {"fields": "title,ratings_average,ratings_count", "limit": 5}
+        if isbn:
+            params["isbn"] = _re.sub(r"[^0-9Xx]", "", isbn)
+        else:
+            params["title"] = core
+            if first_author:
+                params["author"] = first_author
+        resp = _requests.get(
+            "https://openlibrary.org/search.json",
+            params=params,
+            headers={"User-Agent": "GhoLib/1.0"},
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            docs = resp.json().get("docs") or []
+            for doc in docs:
+                avg = doc.get("ratings_average")
+                cnt = doc.get("ratings_count")
+                if isinstance(avg, (int, float)) and 0.5 <= float(avg) <= 5.0:
+                    return round(float(avg), 1), (int(cnt) if isinstance(cnt, (int, float)) and cnt > 0 else None), "openlibrary"
+    except Exception:
+        pass
+
+    # 2. Google Books fallback (averageRating + ratingsCount)
+    vi = _google_books_volume_info(title, authors, isbn)
+    gb_avg = vi.get("averageRating")
+    gb_cnt = vi.get("ratingsCount")
+    if isinstance(gb_avg, (int, float)) and 0.5 <= float(gb_avg) <= 5.0:
+        return round(float(gb_avg), 1), (int(gb_cnt) if isinstance(gb_cnt, (int, float)) and gb_cnt > 0 else None), "google_books"
+
+    return None, None, ""

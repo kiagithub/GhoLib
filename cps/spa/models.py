@@ -127,7 +127,22 @@ class BookPageCount(Base):
     media_kind = Column(String(20), nullable=False, index=True)  # calibre | personal
     item_id = Column(Integer, nullable=False, index=True)
     page_count = Column(Integer, nullable=False)
-    source = Column(String(40), nullable=False, default="estimated")  # calibre | epub | pdf | openlibrary | manual
+    source = Column(String(40), nullable=False, default="estimated")  # calibre | ade | apnx | epub | pdf | cbz | google_books | openlibrary | manual
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+
+class BookRating(Base):
+    """Cached online or user-edited rating (0.5..5.0) & vote count per book (Calibre or personal)."""
+
+    __tablename__ = "book_rating"
+    __table_args__ = (UniqueConstraint("media_kind", "item_id", name="uq_book_rating_item"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_kind = Column(String(20), nullable=False, index=True)  # calibre | personal
+    item_id = Column(Integer, nullable=False, index=True)
+    rating = Column(Float, nullable=False)  # 0.5 .. 5.0
+    ratings_count = Column(Integer, nullable=True)
+    source = Column(String(40), nullable=False, default="openlibrary")  # google_books | openlibrary | calibre | manual
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
 

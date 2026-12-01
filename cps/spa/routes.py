@@ -52,6 +52,7 @@ from .models import (
     MOVIE_STATUSES,
     TV_STREAMING_SERVICES,
     BookPageCount,
+    BookRating,
     CommunityReview,
     MediaReview,
     MediaStatus,
@@ -60,6 +61,7 @@ from .models import (
 from .service import (
     companion_deep_links,
     estimate_pages_from_ebook_file,
+    fetch_online_book_rating,
     fetch_online_page_count,
     group_book_editions,
     group_movie_editions,
@@ -121,20 +123,38 @@ def _page_count_map() -> dict[tuple[str, int], int]:
     return out
 
 
+def _rating_map() -> dict[tuple[str, int], dict[str, Any]]:
+    """Return {(media_kind, item_id): {rating, ratings_count, source}} from cached BookRating."""
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    for row in ub.session.query(BookRating).all():
+        if row.rating is not None:
+            out[(row.media_kind, int(row.item_id))] = {
+                "rating": round(float(row.rating), 1),
+                "ratings_count": int(row.ratings_count) if row.ratings_count else None,
+                "source": row.source or "",
+            }
+    return out
+
+
 def _serialize_calibre_card(
     book: Any,
     *,
     on_kindle: bool = False,
     statuses: dict[tuple[str, int], dict[str, Any]] | None = None,
     page_counts: dict[tuple[str, int], int] | None = None,
+    ratings: dict[tuple[str, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     authors = [a.name.replace("|", ",") for a in (getattr(book, "authors", None) or [])]
     formats = [str(d.format).upper() for d in (getattr(book, "data", None) or []) if getattr(d, "format", None)]
-    rating = None
-    if getattr(book, "ratings", None):
+    cached_r = (ratings or {}).get(("calibre", int(book.id)))
+    rating = cached_r["rating"] if cached_r else None
+    ratings_count = cached_r["ratings_count"] if cached_r else None
+    rating_source = cached_r["source"] if cached_r else ""
+    if rating is None and getattr(book, "ratings", None):
         raw_r = book.ratings[0].rating
         if raw_r:
             rating = round(raw_r / 2.0, 1)
+            rating_source = "calibre"
     st = (statuses or {}).get(("calibre", int(book.id)))
     pages = (page_counts or {}).get(("calibre", int(book.id)))
     return {
@@ -145,6 +165,8 @@ def _serialize_calibre_card(
         "authors": authors,
         "formats": formats,
         "rating": rating,
+        "ratings_count": ratings_count,
+        "rating_source": rating_source,
         "page_count": pages,
         "has_cover": bool(getattr(book, "has_cover", False)),
         "cover_url": url_for("spa.serve_thumb", kind="calibre", item_id=book.id) if book.has_cover else None,
@@ -161,9 +183,14 @@ def _serialize_personal_card(
     *,
     statuses: dict[tuple[str, int], dict[str, Any]] | None = None,
     page_counts: dict[tuple[str, int], int] | None = None,
+    ratings: dict[tuple[str, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     st = (statuses or {}).get(("personal", int(book.id)))
     pages = (page_counts or {}).get(("personal", int(book.id)))
+    cached_r = (ratings or {}).get(("personal", int(book.id)))
+    rating = cached_r["rating"] if cached_r else (round(book.personal_rating / 2.0, 1) if book.personal_rating else None)
+    ratings_count = cached_r["ratings_count"] if cached_r else None
+    rating_source = cached_r["source"] if cached_r else ("manual" if book.personal_rating else "")
     return {
         "id": int(book.id),
         "source": "personal",
@@ -171,7 +198,9 @@ def _serialize_personal_card(
         "title": book.title or "Untitled",
         "authors": book.authors,
         "formats": [book.media_type.replace("_", " ").title()],
-        "rating": round(book.personal_rating / 2.0, 1) if book.personal_rating else None,
+        "rating": rating,
+        "ratings_count": ratings_count,
+        "rating_source": rating_source,
         "page_count": pages,
         "has_cover": bool(book.cover_filename),
         "cover_url": url_for("spa.serve_thumb", kind="personal", item_id=book.id) if book.cover_filename else None,
@@ -425,6 +454,7 @@ def api_books():
 
     statuses = _status_map()
     page_counts = _page_count_map()
+    ratings = _rating_map()
     items: list[dict[str, Any]] = []
     if source in ("all", "calibre"):
         calibre_books = (
@@ -434,7 +464,7 @@ def api_books():
             .all()
         )
         for b in calibre_books:
-            card = _serialize_calibre_card(b, statuses=statuses, page_counts=page_counts)
+            card = _serialize_calibre_card(b, statuses=statuses, page_counts=page_counts, ratings=ratings)
             if status_filter and card["status"] != status_filter:
                 continue
             if not q or q in card["title"].lower() or any(q in a.lower() for a in card["authors"]):
@@ -443,7 +473,7 @@ def api_books():
     if source in ("all", "personal"):
         personal_books = ub.session.query(ExternalBook).order_by(ExternalBook.created_at.desc()).all()
         for b in personal_books:
-            card = _serialize_personal_card(b, statuses=statuses, page_counts=page_counts)
+            card = _serialize_personal_card(b, statuses=statuses, page_counts=page_counts, ratings=ratings)
             if status_filter and card["status"] != status_filter:
                 continue
             if not q or q in card["title"].lower() or any(q in a.lower() for a in card["authors"]):
@@ -458,12 +488,25 @@ def api_books():
         items.sort(key=lambda x: (x.get("page_count") is None, x.get("page_count") or 10**9, (x.get("title") or "").lower()))
     elif sort == "pages_desc":
         items.sort(key=lambda x: (x.get("page_count") is None, -(x.get("page_count") or 0), (x.get("title") or "").lower()))
+    elif sort == "rating_desc":
+        items.sort(key=lambda x: (x.get("rating") is None, -(x.get("rating") or 0.0), (x.get("title") or "").lower()))
+    elif sort == "rating_asc":
+        items.sort(key=lambda x: (x.get("rating") is None, x.get("rating") or 99.0, (x.get("title") or "").lower()))
     else:
         items.sort(key=lambda x: x.get("added_at") or "", reverse=True)
 
     missing_covers = calibre_db.session.query(db.Books).filter(db.Books.has_cover == 0).count()
     missing_pages = sum(1 for it in items if not it.get("page_count"))
-    return jsonify({"books": items, "total": len(items), "missing_covers": missing_covers, "missing_pages": missing_pages})
+    missing_ratings = sum(1 for it in items if it.get("rating") is None)
+    return jsonify(
+        {
+            "books": items,
+            "total": len(items),
+            "missing_covers": missing_covers,
+            "missing_pages": missing_pages,
+            "missing_ratings": missing_ratings,
+        }
+    )
 
 
 def _find_other_book_editions(title: str, authors: list[str], *, exclude_source: str, exclude_id: int) -> list[dict[str, Any]]:
@@ -550,6 +593,12 @@ def api_calibre_book_detail(book_id: int):
         .all()
     )
 
+    cached_rating = ub.session.query(BookRating).filter_by(media_kind="calibre", item_id=book_id).first()
+    eff_rating = (
+        round(float(cached_rating.rating), 1)
+        if cached_rating and cached_rating.rating is not None
+        else (round(book.ratings[0].rating / 2.0, 1) if (book.ratings and book.ratings[0].rating) else None)
+    )
     return jsonify(
         {
             "id": int(book.id),
@@ -563,7 +612,9 @@ def api_calibre_book_detail(book_id: int):
             "shelves": [{"id": int(s.id), "name": s.name, "is_public": bool(s.is_public)} for s in shelf_rows],
             "series": book.series[0].name if book.series else "",
             "series_index": book.series_index if book.series else None,
-            "rating": round(book.ratings[0].rating / 2.0, 1) if (book.ratings and book.ratings[0].rating) else None,
+            "rating": eff_rating,
+            "ratings_count": int(cached_rating.ratings_count) if (cached_rating and cached_rating.ratings_count) else None,
+            "rating_source": (cached_rating.source if cached_rating else ("calibre" if eff_rating is not None else "")),
             "page_count": _page_count_map().get(("calibre", int(book.id))),
             "identifiers": [{"type": i.type, "val": i.val} for i in (book.identifiers or [])],
             "formats": formats,
@@ -2632,6 +2683,10 @@ def api_book_set_page_count(kind: str, book_id: int):
 def api_books_fetch_page_counts():
     if not (current_user.role_edit() or current_user.role_admin()):
         abort(403)
+    payload = request.get_json(silent=True) or {}
+    algorithm = str(payload.get("algorithm") or "apnx").strip().lower()
+    if algorithm not in ("apnx", "ade"):
+        algorithm = "apnx"
     existing = _page_count_map()
     book_root = Path(config.get_book_path()) if config.get_book_path() else None
 
@@ -2648,7 +2703,7 @@ def api_books_fetch_page_counts():
         if book_root and b.path:
             for d in b.data or []:
                 ext = str(d.format).lower()
-                if ext in ("epub", "pdf", "txt"):
+                if ext in ("epub", "cbz", "pdf", "txt"):
                     file_candidates.append(book_root / b.path / f"{d.name}.{ext}")
         isbn = ""
         for ident in b.identifiers or []:
@@ -2685,7 +2740,7 @@ def api_books_fetch_page_counts():
 
     def _resolve_one(t: dict[str, Any]) -> tuple[str, int, int | None, str]:
         for fp in t["files"]:
-            pages, src = estimate_pages_from_ebook_file(fp)
+            pages, src = estimate_pages_from_ebook_file(fp, algorithm=algorithm)
             if pages:
                 return t["kind"], t["id"], pages, src
         pages, src = fetch_online_page_count(t["title"], t["authors"], t["isbn"])
@@ -2712,6 +2767,122 @@ def api_books_fetch_page_counts():
             "updated": updated,
             "checked": len(results),
             "message": f"Updated page counts for {updated} of {len(results)} book(s).",
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Book Ratings (Inspired by Calibre Ratings / Goodreads Plugins)
+# ---------------------------------------------------------------------------
+
+
+@spa.route("/api/v2/books/<kind>/<int:book_id>/rating", methods=["PUT"])
+@user_login_required
+def api_book_set_rating(kind: str, book_id: int):
+    if kind not in ("calibre", "personal"):
+        abort(404)
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    payload = request.get_json(silent=True) or {}
+    raw = payload.get("rating")
+    if raw in (None, ""):
+        ub.session.query(BookRating).filter_by(media_kind=kind, item_id=book_id).delete()
+        ub.session.commit()
+        return jsonify({"ok": True, "rating": None})
+    try:
+        val = float(raw)
+        if val < 0.5 or val > 5.0:
+            raise ValueError("out of range")
+        val = round(val * 2.0) / 2.0
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Enter a valid rating between 0.5 and 5.0."}), 400
+    rec = ub.session.query(BookRating).filter_by(media_kind=kind, item_id=book_id).first()
+    if rec is None:
+        rec = BookRating(media_kind=kind, item_id=book_id, rating=val, ratings_count=None, source="manual")
+        ub.session.add(rec)
+    else:
+        rec.rating = val
+        rec.source = "manual"
+    ub.session.commit()
+    return jsonify({"ok": True, "rating": val})
+
+
+@spa.route("/api/v2/books/fetch-ratings", methods=["POST"])
+@user_login_required
+def api_books_fetch_ratings():
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    existing = _rating_map()
+    targets: list[dict[str, Any]] = []
+
+    calibre_books = (
+        calibre_db.session.query(db.Books)
+        .options(joinedload(db.Books.authors), joinedload(db.Books.ratings), joinedload(db.Books.identifiers))
+        .all()
+    )
+    for b in calibre_books:
+        has_calibre_rating = bool(b.ratings and b.ratings[0].rating)
+        if ("calibre", int(b.id)) in existing or has_calibre_rating:
+            continue
+        isbn = ""
+        for ident in b.identifiers or []:
+            if str(ident.type).lower() in ("isbn", "isbn13", "isbn10"):
+                isbn = str(ident.val or "")
+                break
+        targets.append(
+            {
+                "kind": "calibre",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": [a.name.replace("|", ",") for a in (b.authors or [])],
+                "isbn": isbn,
+            }
+        )
+
+    for b in ub.session.query(ExternalBook).all():
+        if ("personal", int(b.id)) in existing or b.personal_rating:
+            continue
+        targets.append(
+            {
+                "kind": "personal",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": list(b.authors or []),
+                "isbn": b.isbn_13 or "",
+            }
+        )
+
+    if not targets:
+        return jsonify({"ok": True, "updated": 0, "message": "All books already have ratings!"})
+
+    def _resolve_one(t: dict[str, Any]) -> tuple[str, int, float | None, int | None, str]:
+        rating, cnt, src = fetch_online_book_rating(t["title"], t["authors"], t["isbn"])
+        return t["kind"], t["id"], rating, cnt, src
+
+    updated = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_resolve_one, targets[:40]))
+
+    for kind, bid, rating, cnt, src in results:
+        if rating is None:
+            continue
+        rec = ub.session.query(BookRating).filter_by(media_kind=kind, item_id=bid).first()
+        if rec is None:
+            ub.session.add(
+                BookRating(media_kind=kind, item_id=bid, rating=rating, ratings_count=cnt, source=src or "openlibrary")
+            )
+        else:
+            rec.rating = rating
+            rec.ratings_count = cnt
+            rec.source = src or "openlibrary"
+        updated += 1
+    ub.session.commit()
+    return jsonify(
+        {
+            "ok": True,
+            "updated": updated,
+            "checked": len(results),
+            "message": f"Fetched ratings for {updated} of {len(results)} book(s).",
         }
     )
 
