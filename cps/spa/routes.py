@@ -3431,7 +3431,15 @@ def api_tools_extract_isbn_run():
         if not isbn:
             continue
         if kind == "calibre":
-            calibre_db.session.add(db.Identifiers(type="isbn", val=isbn, book=bid))
+            existing_ident = (
+                calibre_db.session.query(db.Identifiers)
+                .filter(db.Identifiers.book == bid, db.Identifiers.type == "isbn")
+                .first()
+            )
+            if existing_ident is not None:
+                existing_ident.val = isbn
+            else:
+                calibre_db.session.add(db.Identifiers(isbn, "isbn", bid))
             calibre_changed = True
         else:
             rec = ub.session.get(ExternalBook, bid)
@@ -3440,10 +3448,20 @@ def api_tools_extract_isbn_run():
                 personal_changed = True
         found_list.append({"source": kind, "id": bid, "title": title, "isbn": isbn, "via": src})
 
-    if calibre_changed:
-        calibre_db.session.commit()
-    if personal_changed:
-        ub.session.commit()
+    try:
+        if calibre_changed:
+            calibre_db.session.commit()
+    except Exception as exc:
+        calibre_db.session.rollback()
+        log.error("Failed saving extracted Calibre ISBNs: %s", exc)
+        return jsonify({"ok": False, "error": f"Could not save extracted ISBNs: {exc}"}), 400
+    try:
+        if personal_changed:
+            ub.session.commit()
+    except Exception as exc:
+        ub.session.rollback()
+        log.error("Failed saving extracted personal ISBNs: %s", exc)
+        return jsonify({"ok": False, "error": f"Could not save extracted ISBNs: {exc}"}), 400
 
     return jsonify(
         {
