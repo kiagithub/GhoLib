@@ -4,12 +4,12 @@ import {
   Plus,
   Search,
   Star,
-  Trash2,
   Tv,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiDelete, apiGet, apiPost, apiPut, type TvShowItem } from "../api";
+import { Link } from "react-router-dom";
+import { apiGet, apiPost, type TvShowItem } from "../api";
 import { GhoLibEmoji } from "../components/GhoLibMascot";
 
 const STREAMING_SERVICES = [
@@ -86,7 +86,6 @@ export function ShowsPage({ onUpdated }: { onUpdated?: () => void }) {
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState("recent");
   const [addOpen, setAddOpen] = useState(false);
-  const [selectedShow, setSelectedShow] = useState<TvShowItem | null>(null);
   const [failedImgs, setFailedImgs] = useState<Record<number, boolean>>({});
 
   const loadShows = useCallback(() => {
@@ -242,11 +241,10 @@ export function ShowsPage({ onUpdated }: { onUpdated?: () => void }) {
       ) : filtered.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5">
           {filtered.map((show) => (
-            <button
+            <Link
               key={show.id}
-              type="button"
-              onClick={() => setSelectedShow(show)}
-              className="group text-left space-y-2 focus:outline-none"
+              to={`/shows/${show.id}`}
+              className="group block text-left space-y-2 focus:outline-none"
             >
               <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#162133] border border-slate-700/60 group-hover:border-violet-400/70 transition-all shadow-md group-hover:-translate-y-0.5">
                 {show.poster_proxy_url && !failedImgs[show.id] ? (
@@ -313,7 +311,7 @@ export function ShowsPage({ onUpdated }: { onUpdated?: () => void }) {
                     .join(" · ") || show.streaming_service}
                 </div>
               </div>
-            </button>
+            </Link>
           ))}
         </div>
       ) : (
@@ -346,18 +344,6 @@ export function ShowsPage({ onUpdated }: { onUpdated?: () => void }) {
           }}
         />
       )}
-
-      {/* Show Detail / Edit Modal */}
-      {selectedShow && (
-        <ShowDetailModal
-          show={selectedShow}
-          onClose={() => setSelectedShow(null)}
-          onSaved={() => {
-            setSelectedShow(null);
-            handleSaved();
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -370,15 +356,19 @@ function AddShowModal({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   const [loadingDetail, setLoadingDetail] = useState(false);
 
   const [title, setTitle] = useState("");
+  const [tagline, setTagline] = useState("");
   const [streamingService, setStreamingService] = useState<string>("HBO / Max");
   const [status, setStatus] = useState<"unwatched" | "watching" | "watched">("watching");
   const [firstAirDate, setFirstAirDate] = useState("");
   const [seasons, setSeasons] = useState("");
   const [episodes, setEpisodes] = useState("");
   const [creator, setCreator] = useState("");
+  const [castMembers, setCastMembers] = useState("");
   const [genres, setGenres] = useState("");
   const [overview, setOverview] = useState("");
   const [posterUrl, setPosterUrl] = useState("");
+  const [backdropUrl, setBackdropUrl] = useState("");
+  const [trailerUrl, setTrailerUrl] = useState("");
   const [tmdbId, setTmdbId] = useState<number | null>(null);
   const [tmdbRating, setTmdbRating] = useState<number | null>(null);
   const [personalRating, setPersonalRating] = useState("");
@@ -418,13 +408,17 @@ function AddShowModal({ onClose, onSaved }: { onClose: () => void; onSaved: () =
       const res = await apiGet<{ ok: boolean; show: TvShowItem }>(`/api/v2/shows/lookup/${hit.tmdb_id}`);
       if (res.ok && res.show) {
         setTitle(res.show.title || hit.title);
+        setTagline(res.show.tagline || "");
         setFirstAirDate(res.show.first_air_date || hit.release_date || "");
         setSeasons(res.show.seasons != null ? String(res.show.seasons) : "");
         setEpisodes(res.show.episodes != null ? String(res.show.episodes) : "");
         setCreator(res.show.creator || "");
+        setCastMembers(res.show.cast_members || "");
         setGenres(res.show.genres || "");
         setOverview(res.show.overview || hit.overview || "");
         setPosterUrl(res.show.poster_url || hit.poster_url || "");
+        setBackdropUrl(res.show.backdrop_url || "");
+        setTrailerUrl(res.show.trailer_url || "");
         setTmdbRating(res.show.tmdb_rating ?? hit.tmdb_rating);
         if (res.show.streaming_service) {
           setStreamingService(res.show.streaming_service);
@@ -448,15 +442,19 @@ function AddShowModal({ onClose, onSaved }: { onClose: () => void; onSaved: () =
     try {
       await apiPost("/api/v2/shows", {
         title: title.trim(),
+        tagline,
         streaming_service: streamingService,
         status,
         first_air_date: firstAirDate,
         seasons: seasons ? Number(seasons) : null,
         episodes: episodes ? Number(episodes) : null,
         creator,
+        cast_members: castMembers,
         genres,
         overview,
         poster_url: posterUrl,
+        backdrop_url: backdropUrl,
+        trailer_url: trailerUrl,
         tmdb_id: tmdbId,
         tmdb_rating: tmdbRating,
         personal_rating: personalRating ? Number(personalRating) : null,
@@ -667,185 +665,6 @@ function AddShowModal({ onClose, onSaved }: { onClose: () => void; onSaved: () =
               </button>
             </div>
           </form>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ShowDetailModal({
-  show,
-  onClose,
-  onSaved,
-}: {
-  show: TvShowItem;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const [streamingService, setStreamingService] = useState(show.streaming_service || "HBO / Max");
-  const [status, setStatus] = useState<"unwatched" | "watching" | "watched">(show.status || "unwatched");
-  const [personalRating, setPersonalRating] = useState(
-    show.personal_rating != null ? String(show.personal_rating) : ""
-  );
-  const [seasons, setSeasons] = useState(show.seasons != null ? String(show.seasons) : "");
-  const [notes, setNotes] = useState(show.notes || "");
-  const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      await apiPut(`/api/v2/shows/${show.id}`, {
-        streaming_service: streamingService,
-        status,
-        personal_rating: personalRating ? Number(personalRating) : null,
-        seasons: seasons ? Number(seasons) : null,
-        notes,
-      });
-      onSaved();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!window.confirm(`Remove "${show.title}" from your TV Shows?`)) return;
-    setDeleting(true);
-    try {
-      await apiDelete(`/api/v2/shows/${show.id}`);
-      onSaved();
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-[#162133] border border-slate-700/70 shadow-2xl">
-        <div className="p-5 flex gap-4 border-b border-slate-700/60">
-          <div className="w-24 h-36 rounded-xl bg-[#0f1726] border border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
-            {show.poster_proxy_url ? (
-              <img src={show.poster_proxy_url} alt={show.title} className="w-full h-full object-cover" />
-            ) : (
-              <Tv className="w-7 h-7 text-violet-400/60" />
-            )}
-          </div>
-          <div className="flex-1 min-w-0 space-y-1.5">
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-lg font-bold text-white leading-tight">{show.title}</h2>
-              <button type="button" onClick={onClose} className="text-slate-400 hover:text-white shrink-0">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
-              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${serviceStyle(streamingService).badge}`}>
-                {streamingService}
-              </span>
-              {show.release_year && <span>{show.release_year}</span>}
-              {show.seasons && <span>· {show.seasons} seasons</span>}
-              {show.episodes && <span>· {show.episodes} eps</span>}
-            </div>
-            {show.creator && <div className="text-xs text-slate-400">Creator: {show.creator}</div>}
-            {show.overview && <p className="text-xs text-slate-300 leading-relaxed line-clamp-4">{show.overview}</p>}
-          </div>
-        </div>
-
-        <div className="p-5 space-y-4">
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-200 block">Streaming Service</label>
-            <div className="flex flex-wrap gap-1.5">
-              {STREAMING_SERVICES.map((svc) => (
-                <button
-                  key={svc}
-                  type="button"
-                  onClick={() => setStreamingService(svc)}
-                  className={`h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors ${
-                    streamingService === svc
-                      ? `${serviceStyle(svc).activePill} font-semibold`
-                      : "bg-[#0f1726] text-slate-300 border-slate-700 hover:text-white"
-                  }`}
-                >
-                  {svc}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">Status</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as "unwatched" | "watching" | "watched")}
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1726] border border-slate-700 text-xs text-white"
-              >
-                <option value="unwatched">Unwatched</option>
-                <option value="watching">Watching</option>
-                <option value="watched">Watched</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">My Rating (0–5)</label>
-              <input
-                type="number"
-                min={0.5}
-                max={5}
-                step={0.5}
-                value={personalRating}
-                onChange={(e) => setPersonalRating(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1726] border border-slate-700 text-xs text-white"
-              />
-            </div>
-            <div>
-              <label className="text-xs text-slate-300 block mb-1">Seasons</label>
-              <input
-                type="number"
-                min={1}
-                value={seasons}
-                onChange={(e) => setSeasons(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1726] border border-slate-700 text-xs text-white"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="text-xs text-slate-300 block mb-1">Notes</label>
-            <textarea
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full p-2.5 rounded-lg bg-[#0f1726] border border-slate-700 text-xs text-white"
-            />
-          </div>
-
-          <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={handleDelete}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 text-xs font-medium"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Remove
-            </button>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleSave}
-                className="inline-flex items-center gap-1.5 h-9 px-5 rounded-lg bg-violet-400 hover:bg-violet-300 text-slate-950 font-semibold text-xs disabled:opacity-60"
-              >
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                Save Changes
-              </button>
-            </div>
-          </div>
         </div>
       </div>
     </div>

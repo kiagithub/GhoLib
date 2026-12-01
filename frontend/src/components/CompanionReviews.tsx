@@ -32,7 +32,7 @@ export interface MediaReviewItem {
   user_id: number;
   user_name: string;
   is_mine: boolean;
-  media_kind: "calibre" | "personal" | "movie";
+  media_kind: "calibre" | "personal" | "movie" | "tv";
   item_id: number;
   rating: number | null;
   verdict: string;
@@ -45,6 +45,7 @@ export interface MediaReviewItem {
 
 const BOOK_VERDICTS = ["Must Read", "Page-Turner", "Thought-Provoking", "Cozy", "Slow Burn", "Re-readable"];
 const MOVIE_VERDICTS = ["Masterpiece", "Rewatchable", "Mind-Bending", "Fun Ride", "Slow Burn", "Visual Feast"];
+const TV_VERDICTS = ["Binge-Worthy", "Masterpiece", "Slow Burn", "Must Watch", "Great Cast", "Gripping"];
 const RATING_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 
 export function CompanionReviews({
@@ -52,7 +53,7 @@ export function CompanionReviews({
   itemId,
   title,
 }: {
-  kind: "calibre" | "personal" | "movie";
+  kind: "calibre" | "personal" | "movie" | "tv";
   itemId: number;
   title: string;
 }) {
@@ -81,13 +82,18 @@ export function CompanionReviews({
   const [commRevealed, setCommRevealed] = useState<Record<number, boolean>>({});
 
   const isMovie = kind === "movie";
+  const isTv = kind === "tv";
   const accentBtn = isMovie
     ? "bg-teal-400 hover:bg-teal-300 text-slate-950"
-    : "bg-amber-400 hover:bg-amber-300 text-slate-950";
+    : isTv
+      ? "bg-violet-400 hover:bg-violet-300 text-slate-950"
+      : "bg-amber-400 hover:bg-amber-300 text-slate-950";
   const accentPill = isMovie
     ? "bg-teal-400/15 text-teal-200 border-teal-400/35"
-    : "bg-amber-400/15 text-amber-200 border-amber-400/35";
-  const verdictPresets = isMovie ? MOVIE_VERDICTS : BOOK_VERDICTS;
+    : isTv
+      ? "bg-violet-400/15 text-violet-200 border-violet-400/35"
+      : "bg-amber-400/15 text-amber-200 border-amber-400/35";
+  const verdictPresets = isMovie ? MOVIE_VERDICTS : isTv ? TV_VERDICTS : BOOK_VERDICTS;
 
   const load = useCallback(() => {
     setLoading(true);

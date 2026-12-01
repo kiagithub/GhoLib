@@ -166,11 +166,13 @@ class TvShow(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     title = Column(String(300), nullable=False, index=True)
+    tagline = Column(String(500), default="")
     overview = Column(Text, default="")
     first_air_date = Column(String(10), default="", index=True)
     seasons = Column(Integer, nullable=True)
     episodes = Column(Integer, nullable=True)
     creator = Column(String(300), default="")
+    cast_members = Column(Text, default="")
     genres = Column(String(300), default="")
     tmdb_id = Column(Integer, nullable=True, index=True)
     tmdb_rating = Column(Float, nullable=True)
@@ -178,6 +180,8 @@ class TvShow(Base):
     streaming_service = Column(String(60), nullable=False, default="HBO / Max", index=True)
     status = Column(String(20), nullable=False, default="unwatched", index=True)  # unwatched | watching | watched
     poster_url = Column(String(500), default="")
+    backdrop_url = Column(String(500), default="")
+    trailer_url = Column(String(300), default="")
     notes = Column(Text, default="")
     created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
@@ -186,12 +190,14 @@ class TvShow(Base):
         return {
             "id": int(self.id),
             "title": self.title or "",
+            "tagline": self.tagline or "",
             "overview": self.overview or "",
             "first_air_date": self.first_air_date or "",
             "release_year": (self.first_air_date or "")[:4],
             "seasons": int(self.seasons) if self.seasons is not None else None,
             "episodes": int(self.episodes) if self.episodes is not None else None,
             "creator": self.creator or "",
+            "cast_members": self.cast_members or "",
             "genres": self.genres or "",
             "tmdb_id": int(self.tmdb_id) if self.tmdb_id is not None else None,
             "tmdb_rating": float(self.tmdb_rating) if self.tmdb_rating is not None else None,
@@ -199,6 +205,28 @@ class TvShow(Base):
             "streaming_service": self.streaming_service or "Other",
             "status": self.status or "unwatched",
             "poster_url": self.poster_url or "",
+            "backdrop_url": self.backdrop_url or "",
+            "trailer_url": self.trailer_url or "",
             "notes": self.notes or "",
             "added_at": self.created_at.isoformat() if self.created_at else "",
         }
+
+
+def ensure_tv_show_columns(engine) -> None:
+    """Safely add newly introduced columns to an existing tv_show table in app.db."""
+    extra_cols = (
+        ("tagline", "VARCHAR(500) DEFAULT ''"),
+        ("cast_members", "TEXT DEFAULT ''"),
+        ("backdrop_url", "VARCHAR(500) DEFAULT ''"),
+        ("trailer_url", "VARCHAR(300) DEFAULT ''"),
+    )
+    try:
+        with engine.begin() as conn:
+            existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(tv_show)").fetchall()}
+            if not existing:
+                return
+            for col_name, col_def in extra_cols:
+                if col_name not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE tv_show ADD COLUMN {col_name} {col_def}")
+    except Exception:
+        pass

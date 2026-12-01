@@ -24,12 +24,14 @@ export interface LibraryCounts {
 export interface TvShowItem {
   id: number;
   title: string;
+  tagline?: string;
   overview: string;
   first_air_date: string;
   release_year: string;
   seasons: number | null;
   episodes: number | null;
   creator: string;
+  cast_members?: string;
   genres: string;
   tmdb_id: number | null;
   tmdb_rating: number | null;
@@ -39,6 +41,9 @@ export interface TvShowItem {
   status: "unwatched" | "watching" | "watched";
   poster_url: string;
   poster_proxy_url: string;
+  backdrop_url?: string;
+  backdrop_proxy_url?: string;
+  trailer_url?: string;
   notes: string;
   added_at: string;
 }

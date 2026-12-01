@@ -29,7 +29,7 @@ const SHOW_SERVICE_BADGE: Record<string, string> = {
 function HomeShowCard({ show }: { show: TvShowItem }) {
   const [imgFailed, setImgFailed] = useState(false);
   return (
-    <Link to="/shows" className="group block space-y-2">
+    <Link to={`/shows/${show.id}`} className="group block space-y-2">
       <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#162133] border border-slate-700/60 group-hover:border-violet-400/70 transition-all shadow-md group-hover:-translate-y-0.5">
         {show.poster_proxy_url && !imgFailed ? (
           <img

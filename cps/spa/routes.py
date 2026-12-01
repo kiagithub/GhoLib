@@ -2345,7 +2345,7 @@ def api_shelf_remove_book(shelf_id: int, book_id: int):
 @spa.route("/api/v2/reviews/<kind>/<int:item_id>", methods=["GET"])
 @user_login_required
 def api_reviews_list(kind: str, item_id: int):
-    if kind not in ("calibre", "personal", "movie"):
+    if kind not in ("calibre", "personal", "movie", "tv"):
         abort(404)
     uid = int(current_user.id)
     rows = (
@@ -2364,7 +2364,7 @@ def api_reviews_list(kind: str, item_id: int):
 @spa.route("/api/v2/reviews/<kind>/<int:item_id>", methods=["PUT"])
 @user_login_required
 def api_reviews_upsert(kind: str, item_id: int):
-    if kind not in ("calibre", "personal", "movie"):
+    if kind not in ("calibre", "personal", "movie", "tv"):
         abort(404)
     payload = request.get_json(silent=True) or {}
     spoiler_free = str(payload.get("spoiler_free") or "").strip()[:10000]
@@ -2411,7 +2411,7 @@ def api_reviews_upsert(kind: str, item_id: int):
 @spa.route("/api/v2/reviews/<kind>/<int:item_id>", methods=["DELETE"])
 @user_login_required
 def api_reviews_delete(kind: str, item_id: int):
-    if kind not in ("calibre", "personal", "movie"):
+    if kind not in ("calibre", "personal", "movie", "tv"):
         abort(404)
     uid = int(current_user.id)
     ub.session.query(MediaReview).filter_by(user_id=uid, media_kind=kind, item_id=item_id).delete()
@@ -2428,6 +2428,11 @@ def _review_external_links(kind: str, title: str, tmdb_id: int | None = None) ->
         if tmdb_id:
             links.append({"name": "TMDB Reviews", "url": f"https://www.themoviedb.org/movie/{tmdb_id}/reviews"})
         return links
+    if kind == "tv":
+        links = [{"name": "JustWatch", "url": f"https://www.justwatch.com/us/search?q={q}"}]
+        if tmdb_id:
+            links.append({"name": "TMDB Reviews", "url": f"https://www.themoviedb.org/tv/{tmdb_id}/reviews"})
+        return links
     return [
         {"name": "Goodreads", "url": f"https://www.goodreads.com/search?q={q}"},
         {"name": "Hardcover", "url": f"https://hardcover.app/search?q={q}"},
@@ -2440,6 +2445,11 @@ def _resolve_item_title_and_tmdb(kind: str, item_id: int) -> tuple[str, list[str
         if movie is None:
             abort(404)
         return movie.title or "", [], movie.tmdb_id, (movie.release_date or "")[:4]
+    if kind == "tv":
+        show = ub.session.get(TvShow, item_id)
+        if show is None:
+            abort(404)
+        return show.title or "", [], show.tmdb_id, (show.first_air_date or "")[:4]
     if kind == "calibre":
         book = (
             calibre_db.session.query(db.Books)
@@ -2460,7 +2470,7 @@ def _resolve_item_title_and_tmdb(kind: str, item_id: int) -> tuple[str, list[str
 @spa.route("/api/v2/reviews/<kind>/<int:item_id>/community", methods=["GET"])
 @user_login_required
 def api_community_reviews_list(kind: str, item_id: int):
-    if kind not in ("calibre", "personal", "movie"):
+    if kind not in ("calibre", "personal", "movie", "tv"):
         abort(404)
     title, _, tmdb_id, _ = _resolve_item_title_and_tmdb(kind, item_id)
     rows = (
@@ -2483,7 +2493,7 @@ def api_community_reviews_list(kind: str, item_id: int):
 @spa.route("/api/v2/reviews/<kind>/<int:item_id>/fetch-community", methods=["POST"])
 @user_login_required
 def api_community_reviews_fetch(kind: str, item_id: int):
-    if kind not in ("calibre", "personal", "movie"):
+    if kind not in ("calibre", "personal", "movie", "tv"):
         abort(404)
     title, authors, tmdb_id, year = _resolve_item_title_and_tmdb(kind, item_id)
     raw_reviews: list[dict[str, Any]] = []
@@ -2500,6 +2510,20 @@ def api_community_reviews_fetch(kind: str, item_id: int):
             if not tmdb_id:
                 return jsonify({"ok": False, "error": "Could not find this movie on TMDB."}), 404
             raw_reviews = client.reviews(int(tmdb_id), max_pages=2)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    elif kind == "tv":
+        client = TMDBClient()
+        if not client.configured:
+            return jsonify({"ok": False, "error": "TMDB is not configured in .env."}), 400
+        try:
+            if not tmdb_id:
+                hits, _ = client.search_tv_fuzzy(title)
+                if hits:
+                    tmdb_id = hits[0].get("tmdb_id")
+            if not tmdb_id:
+                return jsonify({"ok": False, "error": "Could not find this TV show on TMDB."}), 404
+            raw_reviews = client.tv_reviews(int(tmdb_id), max_pages=2)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
     else:
@@ -2899,9 +2923,15 @@ def api_books_fetch_ratings():
 def _serialize_tv_show(show: TvShow) -> dict[str, Any]:
     data = show.to_dict()
     raw_poster = str(data.get("poster_url") or "").strip()
+    raw_backdrop = str(data.get("backdrop_url") or "").strip()
     data["poster_proxy_url"] = (
         f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
         if raw_poster.startswith(("http://", "https://"))
+        else ""
+    )
+    data["backdrop_proxy_url"] = (
+        f"/api/v2/cover-proxy?url={quote(raw_backdrop, safe='')}"
+        if raw_backdrop.startswith(("http://", "https://"))
         else ""
     )
     data["rating"] = data["personal_rating"] if data["personal_rating"] is not None else (
@@ -2993,11 +3023,13 @@ def api_shows_create():
 
     show = TvShow(
         title=title[:300],
+        tagline=str(payload.get("tagline") or "")[:500],
         overview=str(payload.get("overview") or "")[:4000],
         first_air_date=str(payload.get("first_air_date") or "")[:10],
         seasons=_opt_int(payload.get("seasons")),
         episodes=_opt_int(payload.get("episodes")),
         creator=str(payload.get("creator") or "")[:300],
+        cast_members=str(payload.get("cast_members") or "")[:2000],
         genres=str(payload.get("genres") or "")[:300],
         tmdb_id=_opt_int(payload.get("tmdb_id")),
         tmdb_rating=_opt_float(payload.get("tmdb_rating")),
@@ -3005,11 +3037,66 @@ def api_shows_create():
         streaming_service=streaming_service,
         status=status,
         poster_url=str(payload.get("poster_url") or "")[:500],
+        backdrop_url=str(payload.get("backdrop_url") or "")[:500],
+        trailer_url=str(payload.get("trailer_url") or "")[:300],
         notes=str(payload.get("notes") or "")[:4000],
     )
     ub.session.add(show)
     ub.session.commit()
     return jsonify({"ok": True, "show": _serialize_tv_show(show)}), 201
+
+
+@spa.route("/api/v2/shows/<int:show_id>/refresh-metadata", methods=["POST"])
+@user_login_required
+def api_shows_refresh_metadata(show_id: int):
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    show = ub.session.get(TvShow, show_id)
+    if show is None:
+        abort(404)
+    client = TMDBClient()
+    if not client.configured:
+        return jsonify({"ok": False, "error": "TMDB API key/token not configured in .env."}), 400
+    try:
+        tmdb_id = show.tmdb_id
+        if not tmdb_id:
+            hits, _ = client.search_tv_fuzzy(show.title or "")
+            if hits:
+                tmdb_id = hits[0].get("tmdb_id")
+        if not tmdb_id:
+            return jsonify({"ok": False, "error": "Could not find this TV show on TMDB."}), 404
+        detail = client.tv_details(int(tmdb_id))
+        show.tmdb_id = int(detail.get("tmdb_id") or tmdb_id)
+        if detail.get("tagline"):
+            show.tagline = str(detail["tagline"])[:500]
+        if detail.get("overview"):
+            show.overview = str(detail["overview"])[:4000]
+        if detail.get("first_air_date"):
+            show.first_air_date = str(detail["first_air_date"])[:10]
+        if detail.get("seasons") is not None:
+            show.seasons = detail["seasons"]
+        if detail.get("episodes") is not None:
+            show.episodes = detail["episodes"]
+        if detail.get("creator"):
+            show.creator = str(detail["creator"])[:300]
+        if detail.get("cast_members"):
+            show.cast_members = str(detail["cast_members"])[:2000]
+        if detail.get("genres"):
+            show.genres = str(detail["genres"])[:300]
+        if detail.get("tmdb_rating") is not None:
+            show.tmdb_rating = float(detail["tmdb_rating"])
+        if detail.get("poster_url"):
+            show.poster_url = str(detail["poster_url"])[:500]
+        if detail.get("backdrop_url"):
+            show.backdrop_url = str(detail["backdrop_url"])[:500]
+        if detail.get("trailer_url"):
+            show.trailer_url = str(detail["trailer_url"])[:300]
+        if (not show.streaming_service or show.streaming_service == "Other") and detail.get("streaming_service"):
+            show.streaming_service = _normalize_tv_service(detail["streaming_service"])
+        ub.session.commit()
+        return jsonify({"ok": True, "message": "Refreshed TMDB metadata & backdrop banner.", "show": _serialize_tv_show(show)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
 
 @spa.route("/api/v2/shows/<int:show_id>", methods=["GET"])

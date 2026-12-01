@@ -1174,6 +1174,8 @@ def migrate_Database(_session):
     # ``create_all`` adds new tables but not indexes/columns to existing feature tables.
     from .movie_library.models import ensure_movie_indexes
     ensure_movie_indexes(engine)
+    from .spa.models import ensure_tv_show_columns
+    ensure_tv_show_columns(engine)
     migrate_movie_table(engine, _session)
     migrate_external_book_table(engine, _session)
     migrate_registration_table(engine, _session)

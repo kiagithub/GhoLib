@@ -416,10 +416,12 @@ class TMDBClient:
         if tmdb_id <= 0:
             raise MovieMetadataError("Select a valid TMDB TV show.")
 
-        item = self._get(f"tv/{tmdb_id}", {"append_to_response": "watch/providers"})
+        item = self._get(f"tv/{tmdb_id}", {"append_to_response": "watch/providers,credits,videos"})
         genres = item.get("genres", []) if isinstance(item.get("genres"), list) else []
         creators = item.get("created_by", []) if isinstance(item.get("created_by"), list) else []
         networks = item.get("networks", []) if isinstance(item.get("networks"), list) else []
+        credits = item.get("credits") if isinstance(item.get("credits"), dict) else {}
+        cast = credits.get("cast", []) if isinstance(credits.get("cast", []), list) else []
         rating = item.get("vote_average")
 
         # Prefer US flatrate watch providers, then fall back to original networks
@@ -443,6 +445,7 @@ class TMDBClient:
         return {
             "tmdb_id": int(item.get("id") or tmdb_id),
             "title": _text(item.get("name"), "Untitled"),
+            "tagline": _text(item.get("tagline")),
             "overview": _text(item.get("overview")),
             "first_air_date": first_air,
             "release_year": first_air[:4],
@@ -451,13 +454,60 @@ class TMDBClient:
             "creator": ", ".join(
                 _text(c.get("name")) for c in creators if isinstance(c, dict) and c.get("name")
             ),
+            "cast_members": ", ".join(
+                _text(person.get("name")) for person in cast[:10]
+                if isinstance(person, dict) and person.get("name")
+            ),
             "genres": ", ".join(
                 _text(g.get("name")) for g in genres if isinstance(g, dict) and g.get("name")
             ),
             "tmdb_rating": round(float(rating), 1) if isinstance(rating, (int, float)) else None,
             "poster_url": _poster_url(item.get("poster_path")),
+            "backdrop_url": _backdrop_url(item.get("backdrop_path")),
+            "trailer_url": self._trailer_url(item.get("videos")),
             "streaming_service": inferred_service,
         }
+
+    def tv_reviews(self, tmdb_id, max_pages=2):
+        """Fetch user reviews from TMDB for a TV series."""
+        try:
+            tmdb_id = int(tmdb_id)
+        except (TypeError, ValueError) as exc:
+            raise MovieMetadataError("Select a valid TMDB TV show.") from exc
+        if tmdb_id <= 0:
+            raise MovieMetadataError("Select a valid TMDB TV show.")
+        collected = []
+        for page in range(1, max_pages + 1):
+            payload = self._get(f"tv/{tmdb_id}/reviews", {"page": page})
+            results = payload.get("results", [])
+            if not isinstance(results, list) or not results:
+                break
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                content = _text(item.get("content"))
+                if not content:
+                    continue
+                author_details = item.get("author_details") if isinstance(item.get("author_details"), dict) else {}
+                raw_rating = author_details.get("rating")
+                rating_5 = None
+                if isinstance(raw_rating, (int, float)) and raw_rating > 0:
+                    rating_5 = round(min(5.0, max(0.5, float(raw_rating) / 2.0)) * 2.0) / 2.0
+                collected.append(
+                    {
+                        "external_id": _text(item.get("id")) or f"tmdb-tv-{len(collected)}",
+                        "source": "TMDB",
+                        "author": _text(item.get("author") or author_details.get("username"), "TMDB Reviewer"),
+                        "rating": rating_5,
+                        "content": content,
+                        "url": _text(item.get("url")),
+                        "published_at": _text(item.get("created_at"))[:10],
+                    }
+                )
+            total_pages = payload.get("total_pages", 1)
+            if not isinstance(total_pages, int) or page >= total_pages:
+                break
+        return collected
 
     def details(self, tmdb_id):
         try:
