@@ -61,13 +61,17 @@ from .models import (
 from .service import (
     companion_deep_links,
     estimate_pages_from_ebook_file,
+    extract_isbn_from_ebook_file,
     fetch_online_book_rating,
+    fetch_online_isbn,
     fetch_online_page_count,
+    find_duplicate_books,
     group_book_editions,
     group_movie_editions,
     list_calibre_book_metadata_candidates,
     read_calibre_custom_pages,
     refresh_calibre_book_metadata,
+    run_quality_check,
     select_best_community_reviews,
     summarize_global_streaming,
     work_group_key,
@@ -3126,3 +3130,233 @@ def api_shows_lookup_details(tmdb_id: int):
         return jsonify({"ok": True, "show": detail})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+# ---------------------------------------------------------------------------
+# Library Tools: Find Duplicates, Extract ISBN, Quality Check
+# ---------------------------------------------------------------------------
+
+
+def _collect_library_audit_records() -> list[dict[str, Any]]:
+    """Collect unified book records (Calibre + Personal) for Find Duplicates & Quality Check."""
+    page_counts = _page_count_map()
+    ratings = _rating_map()
+    book_root = Path(config.get_book_path()) if config.get_book_path() else None
+    records: list[dict[str, Any]] = []
+
+    calibre_books = (
+        calibre_db.session.query(db.Books)
+        .options(
+            joinedload(db.Books.authors),
+            joinedload(db.Books.data),
+            joinedload(db.Books.comments),
+            joinedload(db.Books.ratings),
+            joinedload(db.Books.identifiers),
+        )
+        .order_by(db.Books.timestamp.desc())
+        .all()
+    )
+    for b in calibre_books:
+        authors = [a.name.replace("|", ",") for a in (b.authors or [])]
+        formats = [str(d.format).upper() for d in (b.data or []) if d.format]
+        isbn = ""
+        for ident in b.identifiers or []:
+            if str(ident.type).lower() in ("isbn", "isbn13", "isbn10") and ident.val:
+                isbn = str(ident.val).strip()
+                break
+        cached_r = ratings.get(("calibre", int(b.id)))
+        rating = cached_r["rating"] if cached_r else (
+            round(b.ratings[0].rating / 2.0, 1) if (b.ratings and b.ratings[0].rating) else None
+        )
+        file_ok = True
+        if book_root and b.path and b.data:
+            file_ok = any(
+                (book_root / b.path / f"{d.name}.{str(d.format).lower()}").is_file()
+                and (book_root / b.path / f"{d.name}.{str(d.format).lower()}").stat().st_size > 0
+                for d in b.data
+                if d.format and d.name
+            )
+        elif not b.data:
+            file_ok = False
+        records.append(
+            {
+                "id": int(b.id),
+                "source": "calibre",
+                "title": b.title or "Untitled",
+                "authors": authors,
+                "formats": formats,
+                "isbn": isbn,
+                "description": (b.comments[0].text if b.comments else "") or "",
+                "has_cover": bool(b.has_cover),
+                "cover_url": url_for("spa.serve_thumb", kind="calibre", item_id=b.id) if b.has_cover else None,
+                "page_count": page_counts.get(("calibre", int(b.id))),
+                "rating": rating,
+                "file_ok": file_ok,
+                "location": "",
+                "added_at": b.timestamp.isoformat() if b.timestamp else "",
+            }
+        )
+
+    for b in ub.session.query(ExternalBook).order_by(ExternalBook.created_at.desc()).all():
+        cached_r = ratings.get(("personal", int(b.id)))
+        rating = cached_r["rating"] if cached_r else (
+            round(b.personal_rating / 2.0, 1) if b.personal_rating else None
+        )
+        records.append(
+            {
+                "id": int(b.id),
+                "source": "personal",
+                "title": b.title or "Untitled",
+                "authors": list(b.authors or []),
+                "formats": [(b.media_type or "physical").replace("_", " ").title()],
+                "isbn": (b.isbn_13 or "").strip(),
+                "description": (b.description or "").strip(),
+                "has_cover": bool(b.cover_filename),
+                "cover_url": url_for("spa.serve_thumb", kind="personal", item_id=b.id) if b.cover_filename else None,
+                "page_count": page_counts.get(("personal", int(b.id))),
+                "rating": rating,
+                "file_ok": True,
+                "location": b.location or "",
+                "added_at": b.created_at.isoformat() if b.created_at else "",
+            }
+        )
+
+    return records
+
+
+@spa.route("/api/v2/tools/duplicates", methods=["GET"])
+@user_login_required
+def api_tools_duplicates():
+    mode = (request.args.get("mode") or "all").strip().lower()
+    if mode not in ("all", "isbn", "title"):
+        mode = "all"
+    records = _collect_library_audit_records()
+    groups = find_duplicate_books(records, mode=mode)
+    return jsonify({"groups": groups, "total_groups": len(groups), "total_books": len(records)})
+
+
+@spa.route("/api/v2/tools/extract-isbn", methods=["GET"])
+@user_login_required
+def api_tools_extract_isbn_list():
+    records = _collect_library_audit_records()
+    missing = [
+        {
+            "id": r["id"],
+            "source": r["source"],
+            "title": r["title"],
+            "authors": r["authors"],
+            "formats": r["formats"],
+            "cover_url": r["cover_url"],
+        }
+        for r in records
+        if not (r.get("isbn") or "").strip()
+    ]
+    return jsonify({"missing": missing, "total_missing": len(missing), "total_books": len(records)})
+
+
+@spa.route("/api/v2/tools/extract-isbn", methods=["POST"])
+@user_login_required
+def api_tools_extract_isbn_run():
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    payload = request.get_json(silent=True) or {}
+    allow_online = bool(payload.get("allow_online", True))
+    book_root = Path(config.get_book_path()) if config.get_book_path() else None
+
+    targets: list[dict[str, Any]] = []
+    calibre_books = (
+        calibre_db.session.query(db.Books)
+        .options(joinedload(db.Books.authors), joinedload(db.Books.data), joinedload(db.Books.identifiers))
+        .all()
+    )
+    for b in calibre_books:
+        has_isbn = any(
+            str(ident.type).lower() in ("isbn", "isbn13", "isbn10") and (ident.val or "").strip()
+            for ident in (b.identifiers or [])
+        )
+        if has_isbn:
+            continue
+        files: list[Path] = []
+        if book_root and b.path:
+            for d in b.data or []:
+                ext = str(d.format).lower()
+                if ext in ("epub", "pdf", "txt"):
+                    files.append(book_root / b.path / f"{d.name}.{ext}")
+        targets.append(
+            {
+                "kind": "calibre",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": [a.name.replace("|", ",") for a in (b.authors or [])],
+                "files": files,
+            }
+        )
+
+    for b in ub.session.query(ExternalBook).all():
+        if (b.isbn_13 or "").strip():
+            continue
+        targets.append(
+            {
+                "kind": "personal",
+                "id": int(b.id),
+                "title": b.title or "",
+                "authors": list(b.authors or []),
+                "files": [],
+            }
+        )
+
+    if not targets:
+        return jsonify({"ok": True, "updated": 0, "found": [], "message": "All books already have an ISBN!"})
+
+    def _scan_one(t: dict[str, Any]) -> tuple[str, int, str, str, str]:
+        for fp in t["files"]:
+            isbn, src = extract_isbn_from_ebook_file(fp)
+            if isbn:
+                return t["kind"], t["id"], t["title"], isbn, src
+        if allow_online:
+            isbn, src = fetch_online_isbn(t["title"], t["authors"])
+            if isbn:
+                return t["kind"], t["id"], t["title"], isbn, src
+        return t["kind"], t["id"], t["title"], "", ""
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_scan_one, targets[:40]))
+
+    found_list: list[dict[str, Any]] = []
+    calibre_changed = False
+    personal_changed = False
+    for kind, bid, title, isbn, src in results:
+        if not isbn:
+            continue
+        if kind == "calibre":
+            calibre_db.session.add(db.Identifiers(type="isbn", val=isbn, book=bid))
+            calibre_changed = True
+        else:
+            rec = ub.session.get(ExternalBook, bid)
+            if rec is not None:
+                rec.isbn_13 = isbn
+                personal_changed = True
+        found_list.append({"source": kind, "id": bid, "title": title, "isbn": isbn, "via": src})
+
+    if calibre_changed:
+        calibre_db.session.commit()
+    if personal_changed:
+        ub.session.commit()
+
+    return jsonify(
+        {
+            "ok": True,
+            "updated": len(found_list),
+            "checked": len(results),
+            "found": found_list,
+            "message": f"Extracted ISBN for {len(found_list)} of {len(results)} book(s).",
+        }
+    )
+
+
+@spa.route("/api/v2/tools/quality-check", methods=["GET"])
+@user_login_required
+def api_tools_quality_check():
+    records = _collect_library_audit_records()
+    report = run_quality_check(records)
+    return jsonify(report)

@@ -20,6 +20,7 @@ import {
   Sun,
   Tablet,
   Tv,
+  Wrench,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -207,6 +208,22 @@ export function Layout({
                 {me && (me.counts.highlights ?? 0) > 0 && (
                   <span className="text-[11px] text-slate-500 tabular-nums shrink-0">{me.counts.highlights}</span>
                 )}
+              </NavLink>
+              <NavLink
+                to="/tools"
+                className={({ isActive }) =>
+                  `flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium leading-none transition-colors ${
+                    isActive
+                      ? "bg-amber-400/15 text-amber-300 border border-amber-400/30"
+                      : "text-slate-400 hover:bg-slate-800/60 hover:text-white border border-transparent"
+                  }`
+                }
+                onClick={() => setSidebarOpen(false)}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Wrench className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Library Tools</span>
+                </span>
               </NavLink>
               <NavLink
                 to="/locations"

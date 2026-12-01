@@ -9,6 +9,7 @@ import { BooksPage } from "./pages/BooksPage";
 import { HighlightsPage } from "./pages/HighlightsPage";
 import { HomePage } from "./pages/HomePage";
 import { KindlePage } from "./pages/KindlePage";
+import { LibraryToolsPage } from "./pages/LibraryToolsPage";
 import { LocationsPage } from "./pages/LocationsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MovieDetailPage } from "./pages/MovieDetailPage";
@@ -151,6 +152,7 @@ export function App() {
           <Route path="shelves" element={<ShelvesPage />} />
           <Route path="shelves/:id" element={<ShelvesPage />} />
           <Route path="locations" element={<LocationsPage key={refreshTick} />} />
+          <Route path="tools" element={<LibraryToolsPage onUpdated={refreshMe} />} />
           <Route path="wishlist" element={<WishlistPage onUpdated={refreshMe} />} />
           <Route path="settings" element={<SettingsPage onUpdated={refreshMe} />} />
           <Route path="*" element={<Navigate to="/" replace />} />

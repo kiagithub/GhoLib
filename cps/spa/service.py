@@ -640,3 +640,293 @@ def fetch_online_book_rating(
         return round(float(gb_avg), 1), (int(gb_cnt) if isinstance(gb_cnt, (int, float)) and gb_cnt > 0 else None), "google_books"
 
     return None, None, ""
+
+
+# ---------------------------------------------------------------------------
+# Calibre Plugins: Find Duplicates, Extract ISBN, Quality Check
+# ---------------------------------------------------------------------------
+
+
+def _normalize_isbn(raw: str) -> str:
+    """Return canonical uppercase digits/X for ISBN-10 or ISBN-13, or '' if invalid."""
+    cleaned = _re.sub(r"[^0-9Xx]", "", (raw or "")).upper()
+    if len(cleaned) == 13 and cleaned.isdigit():
+        total = sum(int(ch) * (1 if idx % 2 == 0 else 3) for idx, ch in enumerate(cleaned[:12]))
+        check = (10 - (total % 10)) % 10
+        if check == int(cleaned[12]):
+            return cleaned
+    elif len(cleaned) == 10 and cleaned[:9].isdigit() and (cleaned[9].isdigit() or cleaned[9] == "X"):
+        total = sum(int(ch) * (10 - idx) for idx, ch in enumerate(cleaned[:9]))
+        last = 10 if cleaned[9] == "X" else int(cleaned[9])
+        if (total + last) % 11 == 0:
+            return cleaned
+    return ""
+
+
+def _isbn10_to_13(isbn10: str) -> str:
+    if len(isbn10) != 10:
+        return isbn10
+    core = "978" + isbn10[:9]
+    total = sum(int(ch) * (1 if idx % 2 == 0 else 3) for idx, ch in enumerate(core))
+    check = (10 - (total % 10)) % 10
+    return core + str(check)
+
+
+def _canonical_isbn13(raw: str) -> str:
+    norm = _normalize_isbn(raw)
+    if len(norm) == 10:
+        return _isbn10_to_13(norm)
+    return norm
+
+
+def find_duplicate_books(records: list[dict[str, Any]], *, mode: str = "all") -> list[dict[str, Any]]:
+    """Find duplicate books across Calibre & Personal libraries (inspired by kiwidude68 Find Duplicates).
+
+    Modes:
+    - 'all': ISBN matches + exact normalized title/author + fuzzy title matches
+    - 'isbn': ISBN-13/ISBN-10 matches only
+    - 'title': Title/author exact & fuzzy matches only
+    """
+    from difflib import SequenceMatcher
+
+    mode = (mode or "all").strip().lower()
+    groups: list[dict[str, Any]] = []
+    seen_group_sigs: set[tuple[tuple[str, int], ...]] = set()
+
+    def _add_group(reason: str, match_key: str, confidence: str, items: list[dict[str, Any]]):
+        if len(items) < 2:
+            return
+        sig = tuple(sorted((str(it["source"]), int(it["id"])) for it in items))
+        if sig in seen_group_sigs:
+            return
+        seen_group_sigs.add(sig)
+        groups.append(
+            {
+                "id": f"{reason}-{len(groups) + 1}",
+                "reason": reason,
+                "match_key": match_key,
+                "confidence": confidence,
+                "items": items,
+            }
+        )
+
+    # 1. Exact ISBN-13 matches
+    if mode in ("all", "isbn"):
+        by_isbn: dict[str, list[dict[str, Any]]] = {}
+        for rec in records:
+            c_isbn = _canonical_isbn13(str(rec.get("isbn") or ""))
+            if c_isbn:
+                by_isbn.setdefault(c_isbn, []).append(rec)
+        for c_isbn, items in by_isbn.items():
+            if len(items) >= 2:
+                _add_group("isbn", f"ISBN {c_isbn}", "high", items)
+
+    # 2. Exact normalized work key (title + first author)
+    if mode in ("all", "title"):
+        by_work: dict[str, list[dict[str, Any]]] = {}
+        for rec in records:
+            key = work_group_key(str(rec.get("title") or ""), list(rec.get("authors") or []))
+            if key and key != "|":
+                by_work.setdefault(key, []).append(rec)
+        for key, items in by_work.items():
+            if len(items) >= 2:
+                title_label = items[0].get("title") or "Untitled"
+                author_label = (items[0].get("authors") or [""])[0]
+                label = f"{title_label} — {author_label}" if author_label else title_label
+                _add_group("exact_title_author", label, "high", items)
+
+        # 3. Fuzzy title matches (same first author or very high title similarity >= 0.88)
+        norm_entries = []
+        for rec in records:
+            t_norm = _re.sub(r"^(the|a|an)\s+", "", normalize_key(search_core_title(str(rec.get("title") or ""))))
+            a_norm = normalize_key((rec.get("authors") or [""])[0]) if rec.get("authors") else ""
+            if len(t_norm) >= 5:
+                norm_entries.append((rec, t_norm, a_norm))
+
+        used_fuzzy: set[tuple[str, int]] = set()
+        for i in range(len(norm_entries)):
+            rec_a, ta, aa = norm_entries[i]
+            id_a = (str(rec_a["source"]), int(rec_a["id"]))
+            if id_a in used_fuzzy:
+                continue
+            cluster = [rec_a]
+            for j in range(i + 1, len(norm_entries)):
+                rec_b, tb, ab = norm_entries[j]
+                id_b = (str(rec_b["source"]), int(rec_b["id"]))
+                if id_b in used_fuzzy:
+                    continue
+                if ta == tb and aa == ab:
+                    continue  # Already caught by exact_title_author
+                ratio = SequenceMatcher(None, ta, tb).ratio()
+                same_author = bool(aa and ab and (aa == ab or SequenceMatcher(None, aa, ab).ratio() >= 0.85))
+                if (same_author and ratio >= 0.82) or ratio >= 0.92:
+                    cluster.append(rec_b)
+            if len(cluster) >= 2:
+                for c in cluster:
+                    used_fuzzy.add((str(c["source"]), int(c["id"])))
+                _add_group("fuzzy_title", f"Similar to “{rec_a.get('title') or 'Untitled'}”", "medium", cluster)
+
+    return groups
+
+
+_ISBN_CANDIDATE_RE = _re.compile(
+    r"(?:ISBN(?:-1[03])?[:\s]*)?(97[89][-\s]?(?:\d[-\s]?){9}\d|\b(?:\d[-\s]?){9}[\dXx]\b)"
+)
+
+
+def _find_valid_isbns_in_text(text: str) -> list[str]:
+    """Extract check-digit-validated ISBNs from raw text, preferring ISBN-13."""
+    if not text:
+        return []
+    found_13: list[str] = []
+    found_10: list[str] = []
+    for match in _ISBN_CANDIDATE_RE.finditer(text):
+        raw = match.group(1) or match.group(0)
+        norm = _normalize_isbn(raw)
+        if not norm:
+            continue
+        if len(norm) == 13 and norm not in found_13:
+            found_13.append(norm)
+        elif len(norm) == 10 and norm not in found_10:
+            found_10.append(norm)
+    out = list(found_13)
+    for i10 in found_10:
+        c13 = _isbn10_to_13(i10)
+        if c13 not in out:
+            out.append(c13)
+    return out
+
+
+def extract_isbn_from_ebook_file(file_path: Path) -> tuple[str, str]:
+    """Scan an EPUB, PDF, or TXT ebook for a valid ISBN-13 (inspired by kiwidude68 Extract ISBN plugin)."""
+    if not file_path or not file_path.is_file():
+        return "", ""
+    ext = file_path.suffix.lstrip(".").lower()
+    try:
+        if ext == "epub":
+            import zipfile
+
+            with zipfile.ZipFile(file_path, "r") as zf:
+                names = zf.namelist()
+                # 1. Check OPF metadata first (most reliable)
+                for name in names:
+                    if name.lower().endswith(".opf"):
+                        text = zf.read(name).decode("utf-8", errors="ignore")
+                        isbns = _find_valid_isbns_in_text(text)
+                        if isbns:
+                            return isbns[0], "epub_opf"
+                # 2. Check frontmatter & backmatter XHTML files (copyright page is usually in first 5 or last 2)
+                html_files = [n for n in names if n.lower().endswith((".xhtml", ".html", ".htm"))]
+                scan_order = html_files[:6] + html_files[-2:]
+                seen_files: set[str] = set()
+                for name in scan_order:
+                    if name in seen_files:
+                        continue
+                    seen_files.add(name)
+                    raw = zf.read(name).decode("utf-8", errors="ignore")
+                    plain = _re.sub(r"<[^>]+>", " ", raw)
+                    isbns = _find_valid_isbns_in_text(plain)
+                    if isbns:
+                        return isbns[0], "epub_text"
+        elif ext == "pdf":
+            raw_bytes = file_path.read_bytes()
+            # Scan first 256KB and last 64KB of PDF stream for ASCII ISBN strings
+            snippet = (raw_bytes[:262144] + b"\n" + raw_bytes[-65536:]).decode("latin-1", errors="ignore")
+            isbns = _find_valid_isbns_in_text(snippet)
+            if isbns:
+                return isbns[0], "pdf"
+        elif ext == "txt":
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+            snippet = text[:65536] + "\n" + text[-16384:]
+            isbns = _find_valid_isbns_in_text(snippet)
+            if isbns:
+                return isbns[0], "txt"
+    except Exception:
+        pass
+    return "", ""
+
+
+def fetch_online_isbn(title: str, authors: list[str] | None = None) -> tuple[str, str]:
+    """Look up canonical ISBN-13 from Google Books or Open Library for books without local text."""
+    vi = _google_books_volume_info(title, authors, "")
+    for ident in vi.get("industryIdentifiers") or []:
+        if isinstance(ident, dict):
+            c13 = _canonical_isbn13(str(ident.get("identifier") or ""))
+            if c13:
+                return c13, "google_books"
+    import requests as _requests
+
+    core = search_core_title(title or "")
+    first_author = (authors[0].strip() if authors else "")
+    if not core:
+        return "", ""
+    try:
+        params: dict[str, Any] = {"title": core, "fields": "isbn", "limit": 3}
+        if first_author:
+            params["author"] = first_author
+        resp = _requests.get(
+            "https://openlibrary.org/search.json",
+            params=params,
+            headers={"User-Agent": "GhoLib/1.0"},
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            for doc in resp.json().get("docs") or []:
+                for raw_isbn in doc.get("isbn") or []:
+                    c13 = _canonical_isbn13(str(raw_isbn))
+                    if c13:
+                        return c13, "openlibrary"
+    except Exception:
+        pass
+    return "", ""
+
+
+def run_quality_check(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Audit library books for metadata & file quality issues (inspired by kiwidude68 Quality Check)."""
+    categories: dict[str, list[dict[str, Any]]] = {
+        "missing_cover": [],
+        "missing_author": [],
+        "missing_isbn": [],
+        "missing_description": [],
+        "missing_pages": [],
+        "missing_rating": [],
+        "missing_file": [],
+    }
+    total_checks = 0
+    passed_checks = 0
+
+    for rec in records:
+        item = {
+            "id": rec["id"],
+            "source": rec["source"],
+            "title": rec.get("title") or "Untitled",
+            "authors": rec.get("authors") or [],
+            "formats": rec.get("formats") or [],
+            "cover_url": rec.get("cover_url"),
+        }
+        authors = [a.strip() for a in (rec.get("authors") or []) if a and a.strip() and a.strip().lower() != "unknown"]
+        checks = [
+            ("missing_cover", bool(rec.get("has_cover"))),
+            ("missing_author", bool(authors)),
+            ("missing_isbn", bool((rec.get("isbn") or "").strip())),
+            ("missing_description", bool((rec.get("description") or "").strip())),
+            ("missing_pages", bool(rec.get("page_count"))),
+            ("missing_rating", rec.get("rating") is not None),
+        ]
+        if rec.get("source") == "calibre":
+            checks.append(("missing_file", bool(rec.get("file_ok", True))))
+
+        for key, ok in checks:
+            total_checks += 1
+            if ok:
+                passed_checks += 1
+            else:
+                categories[key].append(item)
+
+    health_score = int(round((passed_checks / total_checks) * 100)) if total_checks else 100
+    return {
+        "total_books": len(records),
+        "health_score": health_score,
+        "counts": {k: len(v) for k, v in categories.items()},
+        "issues": categories,
+    }

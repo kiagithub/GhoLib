@@ -574,6 +574,71 @@ def test_count_pages_ade_cbz_and_book_rating_model(tmp_path, monkeypatch):
     assert src == "openlibrary"
 
 
+def test_find_duplicates_extract_isbn_and_quality_check(tmp_path):
+    import zipfile
+    from cps.spa.service import extract_isbn_from_ebook_file, find_duplicate_books, run_quality_check
+
+    # 1. Find Duplicates (ISBN-10 vs ISBN-13 + fuzzy title)
+    records = [
+        {"id": 1, "source": "calibre", "title": "Dune", "authors": ["Frank Herbert"], "isbn": "0441172717"},
+        {"id": 2, "source": "personal", "title": "Dune (Deluxe)", "authors": ["Frank Herbert"], "isbn": "978-0-441-17271-9"},
+        {"id": 3, "source": "calibre", "title": "The Hitchhiker's Guide to the Galaxy", "authors": ["Douglas Adams"], "isbn": ""},
+        {"id": 4, "source": "personal", "title": "Hitchhikers Guide to the Galaxy", "authors": ["Douglas Adams"], "isbn": ""},
+        {"id": 5, "source": "calibre", "title": "Project Hail Mary", "authors": ["Andy Weir"], "isbn": "9780593135204"},
+    ]
+    groups = find_duplicate_books(records, mode="all")
+    reasons = {g["reason"] for g in groups}
+    assert "isbn" in reasons
+    assert len(groups) >= 2
+
+    # 2. Extract ISBN from EPUB copyright page (rejects invalid check-digit, extracts valid ISBN-13)
+    epub = tmp_path / "isbn_book.epub"
+    with zipfile.ZipFile(epub, "w") as zf:
+        zf.writestr(
+            "OEBPS/copyright.xhtml",
+            "<html><body><p>Bad: 978-0-441-17271-0</p><p>ISBN 978-0-441-17271-9</p></body></html>",
+        )
+    isbn, src = extract_isbn_from_ebook_file(epub)
+    assert isbn == "9780441172719"
+    assert src == "epub_text"
+
+    # 3. Quality Check audit
+    audit_records = [
+        {
+            "id": 1,
+            "source": "calibre",
+            "title": "Complete Book",
+            "authors": ["Author A"],
+            "formats": ["EPUB"],
+            "isbn": "9780441172719",
+            "description": "Great book",
+            "has_cover": True,
+            "page_count": 320,
+            "rating": 4.5,
+            "file_ok": True,
+        },
+        {
+            "id": 2,
+            "source": "calibre",
+            "title": "Incomplete Book",
+            "authors": ["Unknown"],
+            "formats": ["EPUB"],
+            "isbn": "",
+            "description": "",
+            "has_cover": False,
+            "page_count": None,
+            "rating": None,
+            "file_ok": False,
+        },
+    ]
+    report = run_quality_check(audit_records)
+    assert report["total_books"] == 2
+    assert report["health_score"] == 50
+    assert report["counts"]["missing_cover"] == 1
+    assert report["counts"]["missing_isbn"] == 1
+    assert report["counts"]["missing_file"] == 1
+
+
 
 
 
