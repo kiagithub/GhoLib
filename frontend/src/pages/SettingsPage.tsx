@@ -1,6 +1,17 @@
-import { CheckCircle2, Cloud, KeyRound, Mail, Save, Server, Settings as SettingsIcon } from "lucide-react";
+import {
+  CheckCircle2,
+  Cloud,
+  Download,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  Save,
+  Server,
+  Settings as SettingsIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
-import { apiGet, apiPut } from "../api";
+import { apiDownloadPost, apiGet, apiPut } from "../api";
 
 interface SettingsPayload {
   user: {
@@ -30,6 +41,9 @@ export function SettingsPage({ onUpdated }: { onUpdated: () => void }) {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [backupMsg, setBackupMsg] = useState("");
 
   useEffect(() => {
     apiGet<SettingsPayload>("/api/v2/settings").then((res) => {
@@ -159,6 +173,62 @@ export function SettingsPage({ onUpdated }: { onUpdated: () => void }) {
           </button>
         </div>
       </form>
+
+      {/* One-Click Encrypted Backup & Export */}
+      <div className="rounded-2xl bg-[#162133]/90 border border-slate-700/60 p-5 space-y-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-400" /> Encrypted Library Backup &amp; Export
+          </h2>
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/35">
+            AES-256-GCM · PBKDF2
+          </span>
+        </div>
+        <p className="text-slate-400 leading-relaxed">
+          Download a complete snapshot of your entire library — Calibre &amp; personal books, movies, TV shows (with
+          episode progress), wishlist, reviews, highlights, page counts, and ratings. Add a passphrase to encrypt the
+          archive with AES-256-GCM, or leave blank for a standard ZIP snapshot.
+        </p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="password"
+            value={backupPassphrase}
+            onChange={(e) => setBackupPassphrase(e.target.value)}
+            placeholder="Optional encryption passphrase (recommended)..."
+            className="flex-1 min-w-[220px] h-9 px-3 rounded-lg bg-[#0f1726] border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400/70"
+          />
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={async () => {
+              setExporting(true);
+              setBackupMsg("");
+              try {
+                const pw = backupPassphrase.trim();
+                const filename = await apiDownloadPost(
+                  "/api/v2/backup/export",
+                  { passphrase: pw },
+                  pw ? "gholib-backup.zip.enc" : "gholib-backup.zip"
+                );
+                setBackupMsg(
+                  pw
+                    ? `Downloaded AES-256-GCM encrypted backup: ${filename}`
+                    : `Downloaded ZIP library snapshot: ${filename}`
+                );
+              } catch (e2) {
+                setBackupMsg(e2 instanceof Error ? e2.message : "Backup export failed");
+              } finally {
+                setExporting(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs whitespace-nowrap disabled:opacity-60"
+          >
+            {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            {backupPassphrase.trim() ? "Download Encrypted Backup" : "Download ZIP Snapshot"}
+          </button>
+        </div>
+        {backupMsg && <div className="text-emerald-300 font-medium">{backupMsg}</div>}
+      </div>
 
       <div className="rounded-2xl bg-[#162133]/90 border border-slate-700/60 p-5 space-y-3 text-xs">
         <h2 className="text-sm font-bold text-white flex items-center gap-2">

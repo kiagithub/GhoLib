@@ -64,7 +64,7 @@ class MediaReview(Base):
 
     def to_dict(self, *, current_user_id: int | None = None) -> dict:
         return {
-            "id": int(self.id),
+            "id": int(self.id) if self.id is not None else 0,
             "user_id": int(self.user_id),
             "user_name": self.user_name or "Reader",
             "is_mine": current_user_id is not None and int(self.user_id) == int(current_user_id),
@@ -103,7 +103,7 @@ class CommunityReview(Base):
 
     def to_dict(self) -> dict:
         return {
-            "id": int(self.id),
+            "id": int(self.id) if self.id is not None else 0,
             "media_kind": self.media_kind,
             "item_id": int(self.item_id),
             "source": self.source or "TMDB",
@@ -179,6 +179,8 @@ class TvShow(Base):
     personal_rating = Column(Float, nullable=True)  # 0.5 .. 5.0
     streaming_service = Column(String(60), nullable=False, default="HBO / Max", index=True)
     status = Column(String(20), nullable=False, default="unwatched", index=True)  # unwatched | watching | watched
+    current_season = Column(Integer, nullable=True)
+    current_episode = Column(Integer, nullable=True)
     poster_url = Column(String(500), default="")
     backdrop_url = Column(String(500), default="")
     trailer_url = Column(String(300), default="")
@@ -187,8 +189,11 @@ class TvShow(Base):
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
     def to_dict(self) -> dict:
+        cs = int(self.current_season) if self.current_season is not None else None
+        ce = int(self.current_episode) if self.current_episode is not None else None
+        ep_label = f"S{cs or 1:02d} E{ce or 1:02d}" if (cs is not None or ce is not None) else ""
         return {
-            "id": int(self.id),
+            "id": int(self.id) if self.id is not None else 0,
             "title": self.title or "",
             "tagline": self.tagline or "",
             "overview": self.overview or "",
@@ -204,6 +209,9 @@ class TvShow(Base):
             "personal_rating": float(self.personal_rating) if self.personal_rating is not None else None,
             "streaming_service": self.streaming_service or "Other",
             "status": self.status or "unwatched",
+            "current_season": cs,
+            "current_episode": ce,
+            "episode_progress": ep_label,
             "poster_url": self.poster_url or "",
             "backdrop_url": self.backdrop_url or "",
             "trailer_url": self.trailer_url or "",
@@ -219,6 +227,8 @@ def ensure_tv_show_columns(engine) -> None:
         ("cast_members", "TEXT DEFAULT ''"),
         ("backdrop_url", "VARCHAR(500) DEFAULT ''"),
         ("trailer_url", "VARCHAR(300) DEFAULT ''"),
+        ("current_season", "INTEGER"),
+        ("current_episode", "INTEGER"),
     )
     try:
         with engine.begin() as conn:

@@ -282,17 +282,19 @@ export function ShowsPage({ onUpdated }: { onUpdated?: () => void }) {
                   </div>
                 )}
 
-                {/* Status Badge */}
-                {show.status !== "unwatched" && (
+                {/* Status / Episode Progress Badge */}
+                {(show.episode_progress || show.status !== "unwatched") && (
                   <div className="absolute bottom-2 left-2">
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tabular-nums ${
                         show.status === "watched"
-                          ? "bg-emerald-500/85 text-slate-950"
-                          : "bg-amber-400/90 text-slate-950"
+                          ? "bg-emerald-500/90 text-slate-950"
+                          : "bg-amber-400/95 text-slate-950"
                       }`}
                     >
-                      {show.status}
+                      {show.status === "watched"
+                        ? "Watched"
+                        : show.episode_progress || show.status}
                     </span>
                   </div>
                 )}

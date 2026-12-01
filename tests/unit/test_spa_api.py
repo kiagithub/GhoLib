@@ -639,6 +639,51 @@ def test_find_duplicates_extract_isbn_and_quality_check(tmp_path):
     assert report["counts"]["missing_file"] == 1
 
 
+def test_recommendations_episode_progress_and_encrypted_backup(monkeypatch):
+    import io
+    import json
+    import zipfile
+    import pytest
+    from cps.movie_library.metadata import TMDBClient
+    from cps.spa.models import TvShow
+    from cps.spa.service import build_library_backup_zip, decrypt_backup_bytes, encrypt_backup_bytes
+
+    # 1. TMDB Recommendations
+    client = TMDBClient(api_key="test-key")
+    monkeypatch.setattr(
+        client,
+        "_get",
+        lambda endpoint, params=None: {
+            "results": [
+                {"id": 100, "title": "Arrival", "release_date": "2016-11-10", "vote_average": 7.6, "poster_path": "/a.jpg"}
+            ]
+        },
+    )
+    recs = client.recommendations("movie", 157336)
+    assert len(recs) == 1
+    assert recs[0]["title"] == "Arrival"
+    assert recs[0]["source"] == "TMDB"
+
+    # 2. TV Show Episode Progress formatting
+    show = TvShow(title="Tokyo Vice", streaming_service="HBO / Max", status="watching", current_season=2, current_episode=5)
+    d = show.to_dict()
+    assert d["episode_progress"] == "S02 E05"
+
+    # 3. Encrypted Backup ZIP + AES-256-GCM roundtrip
+    raw_zip = build_library_backup_zip({"tv_shows": [d], "movies": []})
+    enc = encrypt_backup_bytes(raw_zip, "super-secret-passphrase")
+    assert enc != raw_zip
+    dec = decrypt_backup_bytes(enc, "super-secret-passphrase")
+    assert dec == raw_zip
+
+    with zipfile.ZipFile(io.BytesIO(dec), "r") as zf:
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest["counts"]["tv_shows"] == 1
+
+    with pytest.raises(Exception):
+        decrypt_backup_bytes(enc, "wrong-passphrase")
+
+
 
 
 

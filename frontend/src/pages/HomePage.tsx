@@ -61,6 +61,13 @@ function HomeShowCard({ show }: { show: TvShowItem }) {
             </span>
           </div>
         )}
+        {show.episode_progress && show.status !== "watched" && (
+          <div className="absolute bottom-2 left-2">
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-400/95 text-slate-950 tabular-nums">
+              {show.episode_progress}
+            </span>
+          </div>
+        )}
       </div>
       <div className="space-y-0.5 px-0.5">
         <div className="text-xs font-semibold text-slate-100 truncate group-hover:text-violet-300 transition-colors">

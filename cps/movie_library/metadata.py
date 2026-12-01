@@ -509,6 +509,56 @@ class TMDBClient:
                 break
         return collected
 
+    def recommendations(self, media_type, tmdb_id, limit=10):
+        """Fetch accredited recommendations from TMDB /{media_type}/{id}/recommendations (fallback: /similar)."""
+        if media_type not in ("movie", "tv"):
+            raise MovieMetadataError("Media type must be 'movie' or 'tv'.")
+        try:
+            tmdb_id = int(tmdb_id)
+        except (TypeError, ValueError) as exc:
+            raise MovieMetadataError("Invalid TMDB ID.") from exc
+        if tmdb_id <= 0:
+            raise MovieMetadataError("Invalid TMDB ID.")
+
+        rows = []
+        for path in (f"{media_type}/{tmdb_id}/recommendations", f"{media_type}/{tmdb_id}/similar"):
+            payload = self._get(path, {"page": 1})
+            cand = payload.get("results", [])
+            if isinstance(cand, list) and cand:
+                rows = cand
+                break
+
+        out = []
+        seen = {tmdb_id}
+        for item in rows:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            cid = int(item["id"])
+            if cid in seen:
+                continue
+            seen.add(cid)
+            rating = item.get("vote_average")
+            title = _text(item.get("title") if media_type == "movie" else item.get("name"), "Untitled")
+            rel = _text(item.get("release_date") if media_type == "movie" else item.get("first_air_date"))
+            out.append(
+                {
+                    "tmdb_id": cid,
+                    "media_type": media_type,
+                    "title": title,
+                    "release_date": rel,
+                    "year": rel[:4],
+                    "overview": _text(item.get("overview")),
+                    "poster_url": _poster_url(item.get("poster_path")),
+                    "rating": round(float(rating) / 2.0, 1) if isinstance(rating, (int, float)) and rating > 0 else None,
+                    "source": "TMDB",
+                    "reason": "TMDB Recommendations",
+                    "url": f"https://www.themoviedb.org/{media_type}/{cid}",
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
     def details(self, tmdb_id):
         try:
             tmdb_id = int(tmdb_id)

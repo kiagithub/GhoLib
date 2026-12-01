@@ -59,9 +59,12 @@ from .models import (
     TvShow,
 )
 from .service import (
+    build_library_backup_zip,
     companion_deep_links,
+    encrypt_backup_bytes,
     estimate_pages_from_ebook_file,
     extract_isbn_from_ebook_file,
+    fetch_book_recommendations,
     fetch_online_book_rating,
     fetch_online_isbn,
     fetch_online_page_count,
@@ -3150,6 +3153,18 @@ def api_shows_update(show_id: int):
             show.episodes = int(payload["episodes"]) if payload["episodes"] not in (None, "") else None
         except (TypeError, ValueError):
             pass
+    if "current_season" in payload:
+        try:
+            cs = int(payload["current_season"]) if payload["current_season"] not in (None, "") else None
+            show.current_season = max(1, min(99, cs)) if cs is not None else None
+        except (TypeError, ValueError):
+            pass
+    if "current_episode" in payload:
+        try:
+            ce = int(payload["current_episode"]) if payload["current_episode"] not in (None, "") else None
+            show.current_episode = max(1, min(999, ce)) if ce is not None else None
+        except (TypeError, ValueError):
+            pass
     if "personal_rating" in payload:
         raw_r = payload["personal_rating"]
         if raw_r in (None, ""):
@@ -3447,3 +3462,183 @@ def api_tools_quality_check():
     records = _collect_library_audit_records()
     report = run_quality_check(records)
     return jsonify(report)
+
+
+# ---------------------------------------------------------------------------
+# Accredited Similar Titles / Recommendations (TMDB & Open Library)
+# ---------------------------------------------------------------------------
+
+
+@spa.route("/api/v2/recommendations/<kind>/<int:item_id>", methods=["GET"])
+@user_login_required
+def api_recommendations(kind: str, item_id: int):
+    if kind not in ("calibre", "personal", "movie", "tv"):
+        abort(404)
+    title, authors, tmdb_id, year = _resolve_item_title_and_tmdb(kind, item_id)
+    items: list[dict[str, Any]] = []
+
+    if kind in ("movie", "tv"):
+        client = TMDBClient()
+        if not client.configured:
+            return jsonify({"items": [], "source": "TMDB", "error": "TMDB is not configured in .env."})
+        try:
+            if not tmdb_id:
+                if kind == "movie":
+                    hits = client.search(title, year or None)
+                else:
+                    hits, _ = client.search_tv_fuzzy(title)
+                if hits:
+                    tmdb_id = hits[0].get("tmdb_id")
+            if tmdb_id:
+                items = client.recommendations(kind, int(tmdb_id), limit=10)
+        except Exception as exc:
+            return jsonify({"items": [], "source": "TMDB", "error": str(exc)})
+        source_label = "TMDB"
+    else:
+        isbn = ""
+        if kind == "calibre":
+            book = (
+                calibre_db.session.query(db.Books)
+                .options(joinedload(db.Books.identifiers))
+                .filter(db.Books.id == item_id)
+                .first()
+            )
+            if book:
+                for ident in book.identifiers or []:
+                    if str(ident.type).lower() in ("isbn", "isbn13", "isbn10") and ident.val:
+                        isbn = str(ident.val).strip()
+                        break
+        else:
+            ext = ub.session.get(ExternalBook, item_id)
+            if ext:
+                isbn = (ext.isbn_13 or "").strip()
+        items = fetch_book_recommendations(title, authors, isbn=isbn, limit=10)
+        source_label = "Open Library"
+
+    for item in items:
+        raw_poster = str(item.get("poster_url") or "").strip()
+        item["poster_proxy_url"] = (
+            f"/api/v2/cover-proxy?url={quote(raw_poster, safe='')}"
+            if raw_poster.startswith(("http://", "https://"))
+            else ""
+        )
+
+    return jsonify({"items": items, "source": source_label})
+
+
+# ---------------------------------------------------------------------------
+# One-Click Encrypted Library Backup / Export
+# ---------------------------------------------------------------------------
+
+
+@spa.route("/api/v2/backup/export", methods=["POST"])
+@user_login_required
+def api_backup_export():
+    payload = request.get_json(silent=True) or {}
+    passphrase = str(payload.get("passphrase") or "")
+
+    calibre_books = (
+        calibre_db.session.query(db.Books)
+        .options(
+            joinedload(db.Books.authors),
+            joinedload(db.Books.data),
+            joinedload(db.Books.tags),
+            joinedload(db.Books.publishers),
+            joinedload(db.Books.ratings),
+            joinedload(db.Books.identifiers),
+        )
+        .all()
+    )
+    books_calibre = [
+        {
+            "id": int(b.id),
+            "title": b.title or "",
+            "authors": [a.name.replace("|", ",") for a in (b.authors or [])],
+            "formats": [str(d.format).upper() for d in (b.data or []) if d.format],
+            "tags": [t.name for t in (b.tags or [])],
+            "publisher": b.publishers[0].name if b.publishers else "",
+            "identifiers": {str(i.type): str(i.val) for i in (b.identifiers or []) if i.type and i.val},
+            "added_at": b.timestamp.isoformat() if b.timestamp else "",
+        }
+        for b in calibre_books
+    ]
+    books_personal = [
+        {
+            "id": int(b.id),
+            "title": b.title or "",
+            "authors": list(b.authors or []),
+            "media_type": b.media_type or "physical",
+            "isbn_13": b.isbn_13 or "",
+            "asin": b.asin or "",
+            "publisher": b.publisher or "",
+            "location": b.location or "",
+            "notes": b.notes or "",
+            "added_at": b.created_at.isoformat() if b.created_at else "",
+        }
+        for b in ub.session.query(ExternalBook).all()
+    ]
+    movies_out = [
+        {
+            "id": int(m.id),
+            "title": m.title or "",
+            "release_date": m.release_date or "",
+            "director": m.director or "",
+            "media_format": m.media_format or "",
+            "tmdb_id": m.tmdb_id,
+            "tmdb_rating": m.tmdb_rating,
+            "personal_rating": m.personal_rating,
+            "location": m.location or "",
+            "notes": m.notes or "",
+            "added_at": m.created_at.isoformat() if m.created_at else "",
+        }
+        for m in ub.session.query(Movie).all()
+    ]
+    shows_out = [s.to_dict() for s in ub.session.query(TvShow).all()]
+    wishlist_out = [_serialize_wishlist_item(r) for r in ub.session.query(MediaRequest).all()]
+    reviews_out = [r.to_dict() for r in ub.session.query(MediaReview).all()]
+    highlights_out = [h.to_dict() for h in ub.session.query(BookHighlight).all()]
+    statuses_out = [st.to_dict() for st in ub.session.query(MediaStatus).all()]
+    page_counts_out = [
+        {"media_kind": p.media_kind, "item_id": int(p.item_id), "page_count": int(p.page_count), "source": p.source}
+        for p in ub.session.query(BookPageCount).all()
+    ]
+    ratings_out = [
+        {
+            "media_kind": r.media_kind,
+            "item_id": int(r.item_id),
+            "rating": float(r.rating),
+            "ratings_count": int(r.ratings_count) if r.ratings_count else None,
+            "source": r.source,
+        }
+        for r in ub.session.query(BookRating).all()
+    ]
+
+    snapshot = {
+        "books_calibre": books_calibre,
+        "books_personal": books_personal,
+        "movies": movies_out,
+        "tv_shows": shows_out,
+        "wishlist": wishlist_out,
+        "reviews": reviews_out,
+        "highlights": highlights_out,
+        "statuses": statuses_out,
+        "page_counts": page_counts_out,
+        "ratings": ratings_out,
+    }
+
+    zip_bytes = build_library_backup_zip(snapshot)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    if passphrase:
+        data = encrypt_backup_bytes(zip_bytes, passphrase)
+        filename = f"gholib-backup-{stamp}.zip.enc"
+        mime = "application/octet-stream"
+    else:
+        data = zip_bytes
+        filename = f"gholib-backup-{stamp}.zip"
+        mime = "application/zip"
+
+    return Response(
+        data,
+        mimetype=mime,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

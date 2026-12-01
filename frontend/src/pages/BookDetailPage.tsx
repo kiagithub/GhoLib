@@ -24,6 +24,7 @@ import { apiDelete, apiGet, apiPost, apiPut, type BookHighlight, type MeResponse
 import { AddEditBookModal } from "../components/AddEditBookModal";
 import { CompanionReviews } from "../components/CompanionReviews";
 import { MetadataPickerModal } from "../components/MetadataPickerModal";
+import { SimilarTitlesSection } from "../components/SimilarTitlesSection";
 import { useCoverAccent } from "../hooks/useCoverAccent";
 
 interface BookDetail {
@@ -627,6 +628,8 @@ export function BookDetailPage({
           </div>
         </div>
       )}
+
+      <SimilarTitlesSection kind={book.source} itemId={book.id} onWishlistUpdated={onUpdated} />
 
       {pickerOpen && book.source === "calibre" && (
         <MetadataPickerModal

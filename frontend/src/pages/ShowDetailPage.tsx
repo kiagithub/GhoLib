@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { apiDelete, apiGet, apiPost, apiPut, type MeResponse, type TvShowItem } from "../api";
 import { CompanionReviews } from "../components/CompanionReviews";
+import { SimilarTitlesSection } from "../components/SimilarTitlesSection";
 import { useCoverAccent } from "../hooks/useCoverAccent";
 
 const SHOW_STATUS_OPTS = [
@@ -87,8 +88,28 @@ export function ShowDetailPage({ me, onUpdated }: { me: MeResponse | null; onUpd
 
   const handleStatusChange = async (newStatus: "unwatched" | "watching" | "watched") => {
     if (!show) return;
-    setShow((prev) => (prev ? { ...prev, status: newStatus } : prev));
-    await apiPut(`/api/v2/shows/${show.id}`, { status: newStatus });
+    const payload: Record<string, unknown> = { status: newStatus };
+    if (newStatus === "watching" && show.current_season == null && show.current_episode == null) {
+      payload.current_season = 1;
+      payload.current_episode = 1;
+    }
+    const res = await apiPut<{ ok: boolean; show?: TvShowItem }>(`/api/v2/shows/${show.id}`, payload);
+    if (res.show) setShow(res.show);
+    else setShow((prev) => (prev ? { ...prev, status: newStatus } : prev));
+    onUpdated();
+  };
+
+  const handleEpisodeProgress = async (nextSeason: number, nextEpisode: number) => {
+    if (!show) return;
+    const s = Math.max(1, Math.min(99, nextSeason));
+    const e = Math.max(1, Math.min(999, nextEpisode));
+    const nextStatus = show.status === "unwatched" ? "watching" : show.status;
+    const res = await apiPut<{ ok: boolean; show?: TvShowItem }>(`/api/v2/shows/${show.id}`, {
+      current_season: s,
+      current_episode: e,
+      status: nextStatus,
+    });
+    if (res.show) setShow(res.show);
     onUpdated();
   };
 
@@ -210,22 +231,63 @@ export function ShowDetailPage({ me, onUpdated }: { me: MeResponse | null; onUpd
               {show.tagline && <p className="text-sm italic text-slate-300 mt-1">{show.tagline}</p>}
             </div>
 
-            {/* Watch status */}
-            <div className="inline-flex items-center rounded-lg bg-[#0f1726]/85 border border-slate-700/70 p-0.5 text-xs">
-              {SHOW_STATUS_OPTS.map((opt) => (
+            {/* Watch status + Episode Progress Tracker */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center rounded-lg bg-[#0f1726]/85 border border-slate-700/70 p-0.5 text-xs">
+                {SHOW_STATUS_OPTS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleStatusChange(opt.id)}
+                    className={`inline-flex items-center justify-center h-7 px-3 rounded-md leading-none whitespace-nowrap transition-colors ${
+                      show.status === opt.id
+                        ? "bg-violet-400 text-slate-950 font-semibold"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f1726]/90 border border-violet-400/35 px-2.5 h-8 text-xs">
+                <span className="text-[11px] font-bold text-violet-300">S</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={show.current_season ?? 1}
+                  onChange={(e) => handleEpisodeProgress(Number(e.target.value) || 1, show.current_episode ?? 1)}
+                  title="Current season"
+                  className="w-10 h-6 px-1 rounded bg-[#162133] border border-slate-700 text-center text-white font-semibold tabular-nums text-xs"
+                />
+                <span className="text-[11px] font-bold text-violet-300">E</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={999}
+                  value={show.current_episode ?? 1}
+                  onChange={(e) => handleEpisodeProgress(show.current_season ?? 1, Number(e.target.value) || 1)}
+                  title="Current episode"
+                  className="w-11 h-6 px-1 rounded bg-[#162133] border border-slate-700 text-center text-white font-semibold tabular-nums text-xs"
+                />
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => handleStatusChange(opt.id)}
-                  className={`inline-flex items-center justify-center h-7 px-3 rounded-md leading-none whitespace-nowrap transition-colors ${
-                    show.status === opt.id
-                      ? "bg-violet-400 text-slate-950 font-semibold"
-                      : "text-slate-300 hover:text-white"
-                  }`}
+                  onClick={() => handleEpisodeProgress(show.current_season ?? 1, (show.current_episode ?? 0) + 1)}
+                  title="Advance to next episode"
+                  className="h-6 px-2 rounded bg-violet-400/20 hover:bg-violet-400/35 text-violet-200 font-semibold text-[11px] transition-colors"
                 >
-                  {opt.label}
+                  +1 Ep
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => handleEpisodeProgress((show.current_season ?? 1) + 1, 1)}
+                  title="Start next season (Episode 1)"
+                  className="h-6 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium text-[11px] transition-colors"
+                >
+                  Next S
+                </button>
+              </div>
             </div>
 
             {/* Primary Streaming Service + Metadata Badges */}
@@ -343,6 +405,8 @@ export function ShowDetailPage({ me, onUpdated }: { me: MeResponse | null; onUpd
 
       {/* Companion Reviews (Spoiler-Free + Spoiler Blur + Download Online Reviews from TMDB) */}
       <CompanionReviews kind="tv" itemId={show.id} title={show.title} />
+
+      <SimilarTitlesSection kind="tv" itemId={show.id} onWishlistUpdated={onUpdated} />
 
       {/* Edit Modal */}
       {editOpen && (

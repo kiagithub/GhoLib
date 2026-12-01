@@ -39,6 +39,9 @@ export interface TvShowItem {
   rating: number | null;
   streaming_service: string;
   status: "unwatched" | "watching" | "watched";
+  current_season?: number | null;
+  current_episode?: number | null;
+  episode_progress?: string;
   poster_url: string;
   poster_proxy_url: string;
   backdrop_url?: string;
@@ -281,4 +284,39 @@ export async function apiPut<T>(url: string, body: Record<string, unknown> = {})
 
 export async function apiDelete<T>(url: string): Promise<T> {
   return mutateJson<T>("DELETE", url);
+}
+
+export async function apiDownloadPost(
+  url: string,
+  body: Record<string, unknown>,
+  fallbackFilename: string
+): Promise<string> {
+  if (!cachedCsrf) {
+    await refreshCsrfToken();
+  }
+  const resp = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRFToken": cachedCsrf,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    throw new Error(`Backup export failed (${resp.status})`);
+  }
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
+  return filename;
 }

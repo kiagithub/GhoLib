@@ -930,3 +930,234 @@ def run_quality_check(records: list[dict[str, Any]]) -> dict[str, Any]:
         "counts": {k: len(v) for k, v in categories.items()},
         "issues": categories,
     }
+
+
+_GENERIC_OL_SUBJECTS = frozenset(
+    {
+        "in library",
+        "accessible book",
+        "protected daisy",
+        "lending library",
+        "overdrive",
+        "open library staff picks",
+        "reading level-grade 11",
+        "reading level-grade 12",
+        "large type books",
+        "new york times bestseller",
+        "nyt:combined-print-and-e-book-fiction",
+        "fiction",
+        "nonfiction",
+        "general",
+    }
+)
+
+
+def fetch_book_recommendations(
+    title: str,
+    authors: list[str] | None = None,
+    isbn: str = "",
+    *,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Fetch accredited book recommendations via Open Library Subjects & Author catalog (no random guesses)."""
+    import requests as _requests
+
+    core = search_core_title(title or "")
+    first_author = (authors[0].strip() if authors else "")
+    if not core and not isbn:
+        return []
+
+    norm_self = normalize_key(core)
+    out: list[dict[str, Any]] = []
+    seen_titles: set[str] = {norm_self}
+    subjects: list[str] = []
+
+    # 1. Look up the book on Open Library to get its accredited subject tags
+    try:
+        params: dict[str, Any] = {"fields": "key,title,subject,author_name", "limit": 3}
+        if isbn:
+            params["isbn"] = _re.sub(r"[^0-9Xx]", "", isbn)
+        else:
+            params["title"] = core
+            if first_author:
+                params["author"] = first_author
+        resp = _requests.get(
+            "https://openlibrary.org/search.json",
+            params=params,
+            headers={"User-Agent": "GhoLib/1.0"},
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            for doc in resp.json().get("docs") or []:
+                for raw_s in doc.get("subject") or []:
+                    s = str(raw_s or "").strip()
+                    low = s.lower()
+                    if (
+                        len(s) >= 4
+                        and len(s) <= 45
+                        and low not in _GENERIC_OL_SUBJECTS
+                        and ":" not in s
+                        and not any(ch.isdigit() for ch in s)
+                        and s not in subjects
+                    ):
+                        subjects.append(s)
+                if subjects:
+                    break
+    except Exception:
+        pass
+
+    # 2. Fetch top works from the book's primary accredited Open Library subject
+    for subj in subjects[:2]:
+        if len(out) >= limit:
+            break
+        slug = _re.sub(r"[^a-z0-9]+", "_", subj.lower()).strip("_")
+        if not slug:
+            continue
+        try:
+            sresp = _requests.get(
+                f"https://openlibrary.org/subjects/{slug}.json",
+                params={"limit": 16},
+                headers={"User-Agent": "GhoLib/1.0"},
+                timeout=6,
+            )
+            if sresp.status_code != 200:
+                continue
+            for work in sresp.json().get("works") or []:
+                wtitle = str(work.get("title") or "").strip()
+                wnorm = normalize_key(search_core_title(wtitle))
+                if not wtitle or not wnorm or wnorm in seen_titles:
+                    continue
+                seen_titles.add(wnorm)
+                wauthors = [
+                    str(a.get("name") or "").strip()
+                    for a in (work.get("authors") or [])
+                    if isinstance(a, dict) and a.get("name")
+                ]
+                cover_id = work.get("cover_id")
+                cover_url = f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg" if cover_id else ""
+                wkey = str(work.get("key") or "")
+                year = str(work.get("first_publish_year") or "")
+                out.append(
+                    {
+                        "title": wtitle,
+                        "authors": wauthors,
+                        "year": year,
+                        "release_date": year,
+                        "overview": "",
+                        "poster_url": cover_url,
+                        "rating": None,
+                        "source": "Open Library",
+                        "reason": f"Subject: {subj}",
+                        "url": f"https://openlibrary.org{wkey}" if wkey.startswith("/") else "",
+                    }
+                )
+                if len(out) >= limit:
+                    break
+        except Exception:
+            continue
+
+    # 3. Supplement with same-author works from Open Library if needed
+    if len(out) < 5 and first_author:
+        try:
+            aresp = _requests.get(
+                "https://openlibrary.org/search.json",
+                params={"author": first_author, "fields": "key,title,author_name,first_publish_year,cover_i,ratings_average", "limit": 10},
+                headers={"User-Agent": "GhoLib/1.0"},
+                timeout=6,
+            )
+            if aresp.status_code == 200:
+                for doc in aresp.json().get("docs") or []:
+                    wtitle = str(doc.get("title") or "").strip()
+                    wnorm = normalize_key(search_core_title(wtitle))
+                    if not wtitle or not wnorm or wnorm in seen_titles:
+                        continue
+                    seen_titles.add(wnorm)
+                    cover_i = doc.get("cover_i")
+                    cover_url = f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else ""
+                    wkey = str(doc.get("key") or "")
+                    year = str(doc.get("first_publish_year") or "")
+                    avg = doc.get("ratings_average")
+                    out.append(
+                        {
+                            "title": wtitle,
+                            "authors": list(doc.get("author_name") or [first_author]),
+                            "year": year,
+                            "release_date": year,
+                            "overview": "",
+                            "poster_url": cover_url,
+                            "rating": round(float(avg), 1) if isinstance(avg, (int, float)) and 0.5 <= float(avg) <= 5.0 else None,
+                            "source": "Open Library",
+                            "reason": f"More by {first_author}",
+                            "url": f"https://openlibrary.org{wkey}" if wkey.startswith("/") else "",
+                        }
+                    )
+                    if len(out) >= limit:
+                        break
+        except Exception:
+            pass
+
+    return out[:limit]
+
+
+# ---------------------------------------------------------------------------
+# One-Click Encrypted Library Backup & Export (ZIP + AES-256-GCM)
+# ---------------------------------------------------------------------------
+
+_BACKUP_MAGIC = b"GHOLIB1\x00"
+
+
+def build_library_backup_zip(snapshot: dict[str, Any]) -> bytes:
+    """Serialize a full GhoLib library snapshot into a compressed ZIP archive."""
+    import io
+    import json
+    import zipfile
+    from datetime import datetime, timezone
+
+    counts = {k: len(v) for k, v in snapshot.items() if isinstance(v, list)}
+    manifest = {
+        "app": "GhoLib",
+        "format_version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "counts": counts,
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
+        for name, data in snapshot.items():
+            zf.writestr(f"{name}.json", json.dumps(data, indent=2, ensure_ascii=False))
+    return buf.getvalue()
+
+
+def encrypt_backup_bytes(plaintext: bytes, passphrase: str) -> bytes:
+    """Encrypt backup bytes with AES-256-GCM using a PBKDF2-HMAC-SHA256 derived key."""
+    import os
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+    pw = (passphrase or "").encode("utf-8")
+    if not pw:
+        raise ValueError("Passphrase is required for encryption.")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=310000)
+    key = kdf.derive(pw)
+    ct = AESGCM(key).encrypt(nonce, plaintext, _BACKUP_MAGIC)
+    return _BACKUP_MAGIC + salt + nonce + ct
+
+
+def decrypt_backup_bytes(blob: bytes, passphrase: str) -> bytes:
+    """Decrypt a GHOLIB1 AES-256-GCM encrypted backup archive."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+    if not blob.startswith(_BACKUP_MAGIC) or len(blob) < len(_BACKUP_MAGIC) + 28:
+        raise ValueError("Invalid GhoLib encrypted backup header.")
+    offset = len(_BACKUP_MAGIC)
+    salt = blob[offset : offset + 16]
+    nonce = blob[offset + 16 : offset + 28]
+    ct = blob[offset + 28 :]
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=310000)
+    key = kdf.derive((passphrase or "").encode("utf-8"))
+    return AESGCM(key).decrypt(nonce, ct, _BACKUP_MAGIC)
