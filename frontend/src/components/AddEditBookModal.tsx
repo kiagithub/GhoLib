@@ -1,6 +1,6 @@
-import { Loader2, Search, X } from "lucide-react";
+import { BookOpen, FileUp, Loader2, Search, Upload, X } from "lucide-react";
 import { useState } from "react";
-import { apiGet, apiPost, apiPut } from "../api";
+import { apiGet, apiPost, apiPut, apiUploadFiles } from "../api";
 
 interface BookSearchResult {
   title: string;
@@ -42,6 +42,11 @@ export function AddEditBookModal({
   onSaved: (createdId?: number) => void;
 }) {
   const isEdit = Boolean(initial?.id);
+  const [mode, setMode] = useState<"upload" | "catalog">(isEdit ? "catalog" : "upload");
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [dragActive, setDragActive] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState("");
   const [searchQ, setSearchQ] = useState("");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<BookSearchResult[]>([]);
@@ -135,6 +140,32 @@ export function AddEditBookModal({
     }
   };
 
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (uploadFiles.length === 0) {
+      setError("Choose or drop an .epub / .pdf / .azw3 / .mobi file first.");
+      return;
+    }
+    setUploading(true);
+    setError("");
+    setUploadMsg("");
+    try {
+      const res = await apiUploadFiles<{
+        ok: boolean;
+        imported: { filename: string; book_id: number | null }[];
+        message: string;
+      }>("/api/v2/books/upload", uploadFiles);
+      setUploadMsg(res.message);
+      setUploadFiles([]);
+      onSaved(res.imported?.[0]?.book_id ?? undefined);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="fixed inset-0 bg-black/60" onClick={onClose} />
@@ -150,14 +181,131 @@ export function AddEditBookModal({
           </button>
         </div>
 
+        {!isEdit && (
+          <div className="px-5 pt-4 shrink-0">
+            <div className="grid grid-cols-2 rounded-xl bg-[#0f1726] border border-slate-700/70 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("upload");
+                  setError("");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg font-medium transition-colors ${
+                  mode === "upload" ? "bg-amber-400 text-slate-950 font-semibold" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" /> Upload eBook File
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("catalog");
+                  setError("");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg font-medium transition-colors ${
+                  mode === "catalog" ? "bg-amber-400 text-slate-950 font-semibold" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" /> Physical / Manual
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-          {!isEdit && (
-            <form onSubmit={handleSearch} className="space-y-2">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Lookup Online (Google Books / Open Library / Hardcover)
-              </label>
-              <div className="flex gap-2">
-                <input
+          {!isEdit && mode === "upload" ? (
+            <form onSubmit={handleUploadSubmit} className="space-y-4">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const dropped = Array.from(e.dataTransfer.files || []);
+                  if (dropped.length > 0) setUploadFiles((prev) => [...prev, ...dropped]);
+                }}
+                className={`rounded-2xl border-2 border-dashed p-8 text-center transition-colors space-y-3 ${
+                  dragActive
+                    ? "border-amber-400 bg-amber-400/10"
+                    : "border-slate-700 bg-[#0f1726]/80 hover:border-slate-500"
+                }`}
+              >
+                <FileUp className="w-10 h-10 text-amber-400 mx-auto" />
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-white">Drop your eBook file here</div>
+                  <p className="text-xs text-slate-400">
+                    Supports EPUB, PDF, AZW3, MOBI, CBZ, CBR, TXT, FB2, DJVU, KFX
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold cursor-pointer border border-slate-600">
+                  <Upload className="w-3.5 h-3.5" /> Choose File(s)
+                  <input
+                    type="file"
+                    multiple
+                    accept=".epub,.pdf,.azw3,.mobi,.cbz,.cbr,.txt,.fb2,.djvu,.kfx"
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files || []);
+                      if (picked.length > 0) setUploadFiles((prev) => [...prev, ...picked]);
+                    }}
+                  />
+                </label>
+              </div>
+
+              {uploadFiles.length > 0 && (
+                <div className="rounded-xl bg-[#0f1726] border border-slate-700/70 divide-y divide-slate-800">
+                  {uploadFiles.map((f, idx) => (
+                    <div key={`${f.name}-${idx}`} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">{f.name}</div>
+                        <div className="text-[11px] text-slate-400">{(f.size / 1024 / 1024).toFixed(2)} MB</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setUploadFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-slate-400 hover:text-rose-300 p-1"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {error && (
+                <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200">
+                  {error}
+                </div>
+              )}
+              {uploadMsg && (
+                <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/40 px-3 py-2 text-xs text-emerald-200">
+                  {uploadMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={uploading || uploadFiles.length === 0}
+                className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs disabled:opacity-60"
+              >
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                {uploading
+                  ? "Importing into Calibre Library..."
+                  : `Upload ${uploadFiles.length || ""} eBook${uploadFiles.length === 1 ? "" : "s"} to Library`}
+              </button>
+            </form>
+          ) : (
+            <>
+              {!isEdit && (
+                <form onSubmit={handleSearch} className="space-y-2">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Lookup Online (Google Books / Open Library / Hardcover)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
                   value={searchQ}
                   onChange={(e) => setSearchQ(e.target.value)}
                   placeholder="Title, author, or ISBN..."
@@ -339,26 +487,30 @@ export function AddEditBookModal({
               </div>
             )}
           </form>
+            </>
+          )}
         </div>
 
-        <div className="h-14 px-5 border-t border-slate-700/70 flex items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium leading-none"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            form="gholib-book-form"
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs leading-none"
-          >
-            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            {isEdit ? "Save Changes" : "Add Book"}
-          </button>
-        </div>
+        {(isEdit || mode === "catalog") && (
+          <div className="h-14 px-5 border-t border-slate-700/70 flex items-center justify-end gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium leading-none"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="gholib-book-form"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs leading-none"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {isEdit ? "Save Changes" : "Add Book"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

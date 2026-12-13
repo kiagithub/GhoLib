@@ -3660,3 +3660,77 @@ def api_backup_export():
         mimetype=mime,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Direct Browser eBook Upload (.epub, .pdf, .azw3, .mobi, .cbz, .txt)
+# ---------------------------------------------------------------------------
+
+ALLOWED_EBOOK_UPLOAD_EXTS = frozenset({".epub", ".pdf", ".azw3", ".mobi", ".cbz", ".cbr", ".txt", ".fb2", ".djvu", ".kfx"})
+
+
+@spa.route("/api/v2/books/upload", methods=["POST"])
+@user_login_required
+def api_books_upload():
+    if not (current_user.role_upload() or current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+
+    import subprocess
+    import tempfile
+    from werkzeug.utils import secure_filename
+    from ..kindle_usb.service import _parse_calibredb_added_id, resolve_calibre_binary
+
+    files = request.files.getlist("files") or request.files.getlist("file")
+    files = [f for f in files if f and f.filename]
+    if not files:
+        return jsonify({"ok": False, "error": "Select at least one eBook file to upload."}), 400
+
+    calibredb_bin = resolve_calibre_binary("calibredb")
+    lib_dir = Path(config.get_book_path()) if config.get_book_path() else None
+    if not calibredb_bin or not lib_dir or not lib_dir.is_dir():
+        return jsonify({"ok": False, "error": "Calibre library or calibredb CLI is not available."}), 500
+
+    imported: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="gholib-upload-") as tmpdir:
+        tmp_root = Path(tmpdir)
+        for storage in files[:20]:
+            raw_name = storage.filename or "book.epub"
+            safe_name = secure_filename(raw_name) or "book.epub"
+            ext = Path(safe_name).suffix.lower()
+            if ext not in ALLOWED_EBOOK_UPLOAD_EXTS:
+                errors.append(f"{raw_name}: unsupported format ({ext or 'none'}).")
+                continue
+            dest = tmp_root / safe_name
+            storage.save(str(dest))
+            add_cmd = [
+                calibredb_bin,
+                "add",
+                str(dest),
+                "--automerge",
+                "new_record",
+                f"--library-path={lib_dir}",
+            ]
+            try:
+                proc = subprocess.run(add_cmd, capture_output=True, text=True, timeout=120, check=False)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                errors.append(f"{raw_name}: import failed ({exc}).")
+                continue
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "Unknown calibredb error").strip()
+                errors.append(f"{raw_name}: {detail[:200]}")
+                continue
+            book_id = _parse_calibredb_added_id(proc.stdout + "\n" + proc.stderr)
+            imported.append({"filename": raw_name, "book_id": book_id})
+
+    if imported:
+        calibre_db.session.expire_all()
+
+    if not imported and errors:
+        return jsonify({"ok": False, "error": errors[0], "errors": errors}), 400
+
+    msg = f"Imported {len(imported)} eBook{'s' if len(imported) != 1 else ''} into your library."
+    if errors:
+        msg += f" ({len(errors)} skipped)"
+    return jsonify({"ok": True, "imported": imported, "errors": errors, "message": msg}), 201

@@ -320,3 +320,31 @@ export async function apiDownloadPost(
   URL.revokeObjectURL(objUrl);
   return filename;
 }
+
+export async function apiUploadFiles<T>(url: string, files: File[], allowRetry = true): Promise<T> {
+  if (!cachedCsrf) {
+    await refreshCsrfToken();
+  }
+  const form = new FormData();
+  for (const f of files) {
+    form.append("files", f);
+  }
+  const resp = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      Accept: "application/json",
+      "X-CSRFToken": cachedCsrf,
+    },
+    body: form,
+  });
+  if (resp.status === 400 && allowRetry) {
+    await refreshCsrfToken();
+    return apiUploadFiles<T>(url, files, false);
+  }
+  const data = (await resp.json().catch(() => ({}))) as { error?: string } & T;
+  if (!resp.ok) {
+    throw new Error(data.error || `Upload failed (${resp.status})`);
+  }
+  return data;
+}
