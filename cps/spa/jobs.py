@@ -59,7 +59,11 @@ class AsyncJobQueue:
                 job["message"] = (
                     "Downloading & fetching metadata..."
                     if kind == "import"
-                    else "Converting & sending to Kindle..."
+                    else (
+                        "Generating Word Wise & X-Ray..."
+                        if kind == "worddumb"
+                        else "Converting & sending to Kindle..."
+                    )
                 )
             try:
                 res = fn()

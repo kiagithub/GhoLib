@@ -92,6 +92,8 @@ export interface BookCard {
   has_cover: boolean;
   cover_url: string | null;
   on_kindle: boolean;
+  word_wise?: boolean;
+  x_ray?: boolean;
   status?: string;
   progress_pct?: number;
   location?: string;
@@ -123,7 +125,7 @@ export interface MovieCard {
 
 export interface KindleJob {
   id: string;
-  kind: "import" | "send";
+  kind: "import" | "send" | "worddumb";
   title: string;
   status: "queued" | "running" | "done" | "error";
   message: string;

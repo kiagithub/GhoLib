@@ -192,6 +192,7 @@ class KindleBridgeClient:
         authors: list[str] | None = None,
         uuid: str = "",
         cover_bytes: bytes | None = None,
+        sidecars: list[tuple[str, bytes]] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "filename": filename,
@@ -202,6 +203,12 @@ class KindleBridgeClient:
         }
         if cover_bytes:
             payload["cover_base64"] = base64.b64encode(cover_bytes).decode("ascii")
+        if sidecars:
+            payload["sidecars"] = [
+                {"filename": sc_name, "data_base64": base64.b64encode(sc_bytes).decode("ascii")}
+                for sc_name, sc_bytes in sidecars
+                if sc_name and sc_bytes
+            ]
         resp = self._request("POST", "/device/upload", json_body=payload, timeout=self.transfer_timeout)
         return resp.json()
 

@@ -15,6 +15,7 @@ import {
   Quote,
   RefreshCw,
   Send,
+  Sparkles,
   Star,
   Tablet,
   Trash2,
@@ -55,6 +56,13 @@ interface BookDetail {
     read_url: string | null;
   }[];
   other_editions?: { id: number; source: string; title: string; formats: string[]; location: string }[];
+  worddumb?: {
+    has_word_wise: boolean;
+    has_x_ray: boolean;
+    sidecars: string[];
+    has_azw3: boolean;
+    can_generate: boolean;
+  };
   play_links?: { name: string; url: string }[];
   location?: string;
   condition?: string;
@@ -88,6 +96,7 @@ export function BookDetailPage({
   const [sendFmt, setSendFmt] = useState("azw3");
   const [statusMsg, setStatusMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [generatingWordDumb, setGeneratingWordDumb] = useState(false);
   const [merging, setMerging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -360,6 +369,16 @@ export function BookDetailPage({
                 Shelf: {book.location}
               </span>
             )}
+            {book.worddumb?.has_word_wise && (
+              <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-sky-500/20 text-sky-300 font-semibold leading-none border border-sky-400/35">
+                Word Wise
+              </span>
+            )}
+            {book.worddumb?.has_x_ray && (
+              <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-violet-500/20 text-violet-300 font-semibold leading-none border border-violet-400/35">
+                X-Ray
+              </span>
+            )}
           </div>
 
           {/* Actions */}
@@ -414,6 +433,40 @@ export function BookDetailPage({
                 className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#0f1726]/85 hover:bg-slate-800 text-slate-100 text-xs font-medium leading-none whitespace-nowrap border border-slate-600/70 shrink-0"
               >
                 <Mail className="w-3.5 h-3.5 shrink-0" /> Send Email
+              </button>
+            )}
+
+            {book.source === "calibre" && book.worddumb?.can_generate && (me?.user.can_edit || me?.user.is_admin) && (
+              <button
+                type="button"
+                disabled={generatingWordDumb}
+                onClick={async () => {
+                  setGeneratingWordDumb(true);
+                  setStatusMsg("Queuing Word Wise & X-Ray generation (converting to AZW3 if needed)...");
+                  try {
+                    const res = await apiPost<{ message: string }>(`/api/v2/books/calibre/${book.id}/worddumb`, {
+                      word_wise: true,
+                      x_ray: true,
+                    });
+                    setStatusMsg(res.message);
+                    onJobQueued();
+                  } catch (err) {
+                    setStatusMsg(err instanceof Error ? err.message : "Could not queue WordDumb.");
+                  } finally {
+                    setGeneratingWordDumb(false);
+                  }
+                }}
+                title="Generate Kindle Word Wise (.kll) and X-Ray (.asc) sidecars via WordDumb"
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#0f1726]/85 hover:bg-slate-800 text-sky-300 text-xs font-medium leading-none whitespace-nowrap border border-sky-400/35 shrink-0 disabled:opacity-50"
+              >
+                {generatingWordDumb ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {book.worddumb.has_word_wise || book.worddumb.has_x_ray
+                  ? "Regenerate Word Wise / X-Ray"
+                  : "Generate Word Wise & X-Ray"}
               </button>
             )}
 

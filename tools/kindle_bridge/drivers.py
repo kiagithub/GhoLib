@@ -211,8 +211,9 @@ class KindleDriver(ABC):
         authors: list[str] | None = None,
         uuid: str = "",
         cover_bytes: bytes | None = None,
+        sidecars: list[tuple[str, bytes]] | None = None,
     ) -> dict[str, Any]:
-        """Upload an ebook (and optional cover) to the Kindle."""
+        """Upload an ebook (and optional cover + Word Wise/X-Ray sidecars) to the Kindle."""
 
     @abstractmethod
     def download_book(self, device_path: str) -> tuple[str, bytes]:
@@ -458,6 +459,7 @@ class CalibreDeviceDriver(KindleDriver):
         authors: list[str] | None = None,
         uuid: str = "",
         cover_bytes: bytes | None = None,
+        sidecars: list[tuple[str, bytes]] | None = None,
     ) -> dict[str, Any]:
         safe_name = sanitize_filename(filename)
         with tempfile.TemporaryDirectory(prefix="kindle-upload-") as tmpdir:
@@ -469,6 +471,15 @@ class CalibreDeviceDriver(KindleDriver):
                 cover_file = tmp / "cover.jpg"
                 cover_file.write_bytes(cover_bytes)
                 cover_path = str(cover_file)
+            sidecar_paths: list[str] = []
+            if sidecars:
+                sc_dir = tmp / "sidecars"
+                sc_dir.mkdir(exist_ok=True)
+                for sc_name, sc_bytes in sidecars:
+                    safe_sc = sanitize_filename(sc_name)
+                    sc_file = sc_dir / safe_sc
+                    sc_file.write_bytes(sc_bytes)
+                    sidecar_paths.append(str(sc_file))
             meta_file = tmp / "payload.json"
             meta_file.write_text(
                 json.dumps(
@@ -479,6 +490,7 @@ class CalibreDeviceDriver(KindleDriver):
                         "authors": authors or [],
                         "uuid": uuid,
                         "cover_path": cover_path,
+                        "sidecar_paths": sidecar_paths,
                     }
                 ),
                 encoding="utf-8",
@@ -490,6 +502,7 @@ class CalibreDeviceDriver(KindleDriver):
             "connected": bool(res.get("connected")),
             "device": res.get("device"),
             "uploaded": res.get("uploaded") or [],
+            "sidecars_uploaded": res.get("sidecars_uploaded") or [],
         }
 
     def download_book(self, device_path: str) -> tuple[str, bytes]:
@@ -619,13 +632,23 @@ class MockKindleDriver(KindleDriver):
         authors: list[str] | None = None,
         uuid: str = "",
         cover_bytes: bytes | None = None,
+        sidecars: list[tuple[str, bytes]] | None = None,
     ) -> dict[str, Any]:
         if self._ejected:
             raise KindleDriverError("No Kindle is currently connected.")
         safe_name = sanitize_filename(filename)
+        sidecars_uploaded: list[str] = []
         with self._lock:
             dest = self.docs_dir / safe_name
             dest.write_bytes(data)
+            if sidecars:
+                sdr_dir = dest.with_suffix(".sdr")
+                sdr_dir.mkdir(parents=True, exist_ok=True)
+                for sc_name, sc_bytes in sidecars:
+                    safe_sc = sanitize_filename(sc_name)
+                    sc_dest = sdr_dir / safe_sc
+                    sc_dest.write_bytes(sc_bytes)
+                    sidecars_uploaded.append(sc_dest.relative_to(self.root).as_posix())
             rel = dest.relative_to(self.root).as_posix()
             meta = self._load_meta()
             meta[rel] = {
@@ -633,9 +656,15 @@ class MockKindleDriver(KindleDriver):
                 "authors": authors or [],
                 "uuid": uuid or "",
                 "has_cover": bool(cover_bytes),
+                "sidecars": sidecars_uploaded,
             }
             self._save_meta(meta)
-        return {"connected": True, "device": self._summary(), "uploaded": [rel]}
+        return {
+            "connected": True,
+            "device": self._summary(),
+            "uploaded": [rel],
+            "sidecars_uploaded": sidecars_uploaded,
+        }
 
     def download_book(self, device_path: str) -> tuple[str, bytes]:
         if self._ejected:

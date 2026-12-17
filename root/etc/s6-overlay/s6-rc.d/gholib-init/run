@@ -4,7 +4,7 @@ set -euo pipefail
 
 echo "[gholib-init] Initializing GhoLib runtime..."
 
-mkdir -p /config /config/.config/calibre /calibre-library /gholib-ingest
+mkdir -p /config /config/.config/calibre /config/.local/share/uv/python /config/.cache/uv /calibre-library /gholib-ingest
 
 # Seed an empty Calibre metadata.db on first run if no library exists yet
 if [ ! -f /calibre-library/metadata.db ] && [ -f /app/gholib/empty_library/metadata.db ]; then
@@ -14,7 +14,7 @@ fi
 
 # Ensure Calibre CLI binaries are on PATH
 if [ -d /app/calibre ]; then
-    for bin in calibredb ebook-convert ebook-meta fetch-ebook-metadata; do
+    for bin in calibredb ebook-convert ebook-meta fetch-ebook-metadata calibre-debug calibre-customize; do
         if [ -x "/app/calibre/${bin}" ] && [ ! -e "/usr/bin/${bin}" ]; then
             ln -sf "/app/calibre/${bin}" "/usr/bin/${bin}"
         fi
@@ -22,7 +22,10 @@ if [ -d /app/calibre ]; then
 fi
 
 if [ "${NETWORK_SHARE_MODE:-false}" != "true" ]; then
-    chown -R abc:abc /config /calibre-library /gholib-ingest /app/gholib 2>/dev/null || true
+    chown abc:abc /config /config/.config /config/.config/calibre /config/.local /config/.local/share /config/.local/share/uv /config/.local/share/uv/python /config/.cache /config/.cache/uv /calibre-library /gholib-ingest 2>/dev/null || true
+    chown -R abc:abc /app/gholib 2>/dev/null || true
+    # Only chown top-level /config DB files & library if owner differs (avoids slow recursive chown over WordDumb/uv venvs)
+    find /config -maxdepth 2 -not -user abc -exec chown abc:abc {} + 2>/dev/null || true
 else
     echo "[gholib-init] NETWORK_SHARE_MODE=true; skipping chown on mounted library volumes."
     chown -R abc:abc /app/gholib 2>/dev/null || true

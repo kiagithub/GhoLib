@@ -5,6 +5,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Tablet,
   Trash2,
   Unplug,
@@ -142,6 +143,15 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
   const handleSend = async (bookId: number) => {
     const format = sendFormats[bookId] || "azw3";
     const res = await apiPost<{ job: KindleJob }>(`/api/v2/kindle/send/${bookId}`, { format });
+    setData((prev) => (prev ? { ...prev, jobs: [res.job, ...prev.jobs] } : prev));
+    onJobsUpdated();
+  };
+
+  const handleGenerateWordDumb = async (bookId: number) => {
+    const res = await apiPost<{ job: KindleJob }>(`/api/v2/books/calibre/${bookId}/worddumb`, {
+      word_wise: true,
+      x_ray: true,
+    });
     setData((prev) => (prev ? { ...prev, jobs: [res.job, ...prev.jobs] } : prev));
     onJobsUpdated();
   };
@@ -509,12 +519,22 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
                     </td>
                     <td className="px-3 py-2 text-slate-400">{book.authors.join(", ") || "—"}</td>
                     <td className="px-3 py-2">
-                      <div className="flex gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         {book.formats.map((f) => (
                           <span key={f} className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
                             {f}
                           </span>
                         ))}
+                        {book.word_wise && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30 text-[10px] font-semibold">
+                            WW
+                          </span>
+                        )}
+                        {book.x_ray && (
+                          <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-400/30 text-[10px] font-semibold">
+                            X-Ray
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2">
@@ -527,31 +547,44 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
                       )}
                     </td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
-                      {data.connected ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <select
-                            value={sendFormats[book.id] || "azw3"}
-                            onChange={(e) =>
-                              setSendFormats((prev) => ({ ...prev, [book.id]: e.target.value }))
-                            }
-                            className="h-7 px-1.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
-                          >
-                            <option value="azw3">AZW3</option>
-                            <option value="mobi">MOBI</option>
-                            <option value="pdf">PDF</option>
-                            <option value="original">Original</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => handleSend(book.id)}
-                            className="inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-[11px] leading-none whitespace-nowrap shrink-0"
-                          >
-                            <Send className="w-3 h-3 shrink-0" /> Send
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-slate-500">Connect Kindle</span>
-                      )}
+                      <div className="inline-flex items-center gap-1.5">
+                        {book.formats.some((f) => ["EPUB", "AZW3", "MOBI"].includes(f.toUpperCase())) &&
+                          !(book.word_wise && book.x_ray) && (
+                            <button
+                              type="button"
+                              onClick={() => handleGenerateWordDumb(book.id)}
+                              title="Generate Kindle Word Wise & X-Ray sidecars via WordDumb"
+                              className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/30 text-[11px] font-medium leading-none whitespace-nowrap shrink-0"
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" /> WW/X-Ray
+                            </button>
+                          )}
+                        {data.connected ? (
+                          <>
+                            <select
+                              value={sendFormats[book.id] || "azw3"}
+                              onChange={(e) =>
+                                setSendFormats((prev) => ({ ...prev, [book.id]: e.target.value }))
+                              }
+                              className="h-7 px-1.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+                            >
+                              <option value="azw3">AZW3</option>
+                              <option value="mobi">MOBI</option>
+                              <option value="pdf">PDF</option>
+                              <option value="original">Original</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleSend(book.id)}
+                              className="inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-[11px] leading-none whitespace-nowrap shrink-0"
+                            >
+                              <Send className="w-3 h-3 shrink-0" /> Send
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-slate-500">Connect Kindle</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

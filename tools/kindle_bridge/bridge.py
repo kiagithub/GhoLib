@@ -114,6 +114,22 @@ def handle_bridge_request(
                     authors = [a.strip() for a in authors.split(",") if a.strip()]
                 elif not isinstance(authors, list):
                     authors = []
+                parsed_sidecars: list[tuple[str, bytes]] = []
+                raw_sidecars = body.get("sidecars")
+                if isinstance(raw_sidecars, list):
+                    for sc in raw_sidecars[:12]:
+                        if not isinstance(sc, dict):
+                            continue
+                        sc_name = str(sc.get("filename") or "").strip()
+                        sc_b64 = sc.get("data_base64")
+                        if not sc_name or not isinstance(sc_b64, str):
+                            continue
+                        try:
+                            sc_bytes = base64.b64decode(sc_b64, validate=True)
+                        except (binascii.Error, ValueError):
+                            continue
+                        if len(sc_bytes) <= MAX_UPLOAD_BYTES:
+                            parsed_sidecars.append((sc_name, sc_bytes))
                 res = driver.upload_book(
                     data=raw_bytes,
                     filename=filename,
@@ -121,6 +137,7 @@ def handle_bridge_request(
                     authors=[str(a) for a in authors],
                     uuid=str(body.get("uuid") or ""),
                     cover_bytes=cover_bytes,
+                    sidecars=parsed_sidecars or None,
                 )
                 return _json_response(HTTPStatus.OK, res)
 

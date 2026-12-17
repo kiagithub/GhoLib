@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG CALIBRE_RELEASE=9.1.0
+ARG CALIBRE_RELEASE=9.20.0
 
 # ==========================================================================
 # STAGE 1: Frontend Builder - Build React + Vite + Tailwind SPA
@@ -43,7 +43,8 @@ COPY --chown=abc:abc requirements.txt /app/gholib/
 RUN \
   /lsiopy/bin/pip install -U --no-cache-dir \
     --find-links https://wheel-index.linuxserver.io/ubuntu/ \
-    -r /app/gholib/requirements.txt
+    -r /app/gholib/requirements.txt \
+    uv
 
 RUN \
   mkdir -p /app/calibre && \
@@ -111,6 +112,7 @@ RUN \
     curl && \
   /app/calibre/calibredb --version && \
   ln -sf /usr/bin/python3.13 /usr/bin/python3 && \
+  ln -sf /lsiopy/bin/uv /usr/local/bin/uv && \
   apt-get -y purge software-properties-common && \
   apt-get -y autoremove && \
   rm -rf /tmp/* /var/lib/apt/lists/* /var/tmp/* /root/.cache
@@ -126,7 +128,9 @@ RUN \
   echo "$VERSION" >| /app/GHOLIB_RELEASE && \
   echo "$CALIBRE_RELEASE" > /CALIBRE_RELEASE
 
-ENV CALIBRE_CONFIG_DIR=/config/.config/calibre
+ENV CALIBRE_CONFIG_DIR=/config/.config/calibre \
+    UV_PYTHON_INSTALL_DIR=/config/.local/share/uv/python \
+    UV_CACHE_DIR=/config/.cache/uv
 
 WORKDIR /config
 EXPOSE 8083

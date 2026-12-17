@@ -447,6 +447,176 @@ def _safe_stem(title: str, authors: list[str]) -> str:
     return cleaned[:120] or "kindle_book"
 
 
+def find_worddumb_sidecars(book_dir: Path | None) -> list[Path]:
+    """Return WordDumb-generated Kindle sidecar files (.kll Word Wise and .asc X-Ray) in ``book_dir``."""
+    if not book_dir or not book_dir.is_dir():
+        return []
+    found: list[Path] = []
+    try:
+        for entry in sorted(book_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_file():
+                continue
+            low = entry.name.lower()
+            if (low.startswith("languagelayer.") and low.endswith(".kll")) or (
+                low.startswith("xray.entities.") and low.endswith(".asc")
+            ):
+                found.append(entry)
+    except OSError:
+        return []
+    return found
+
+
+def get_book_worddumb_status(book: Any, library_root: Path | None = None) -> dict[str, Any]:
+    """Inspect whether a Calibre book has Word Wise (.kll) and/or X-Ray (.asc) sidecars on disk."""
+    root = library_root
+    if root is None:
+        try:
+            raw_path = config.get_book_path()
+            root = Path(raw_path) if raw_path else None
+        except Exception:
+            root = None
+    book_path = getattr(book, "path", None)
+    book_dir = (root / book_path) if (root and book_path) else None
+    sidecars = find_worddumb_sidecars(book_dir)
+    names = [p.name for p in sidecars]
+    has_ww = any(n.lower().endswith(".kll") for n in names)
+    has_xray = any(n.lower().endswith(".asc") for n in names)
+    formats = [str(getattr(d, "format", "") or "").lower() for d in (getattr(book, "data", None) or [])]
+    return {
+        "has_word_wise": has_ww,
+        "has_x_ray": has_xray,
+        "sidecars": names,
+        "has_azw3": "azw3" in formats,
+        "can_generate": any(f in ("epub", "azw3", "mobi", "kfx") for f in formats),
+    }
+
+
+def _worddumb_cli_env() -> dict[str, str]:
+    """Return environment for running Calibre's WordDumb plugin via calibre-debug."""
+    env = _calibre_cli_env()
+    cfg_dir = os.environ.get("CALIBRE_CONFIG_DIR") or "/config/.config/calibre"
+    env["CALIBRE_CONFIG_DIR"] = cfg_dir
+    env["HOME"] = str(Path(cfg_dir).parent.parent) if Path(cfg_dir).name == "calibre" else "/config"
+    env.setdefault("UV_PYTHON_INSTALL_DIR", str(Path(env["HOME"]) / ".local" / "share" / "uv" / "python"))
+    env.setdefault("UV_CACHE_DIR", str(Path(env["HOME"]) / ".cache" / "uv"))
+    return env
+
+
+def generate_worddumb_for_book(
+    book: Any,
+    *,
+    create_word_wise: bool = True,
+    create_x_ray: bool = True,
+    library_root: Path | None = None,
+    converter_path: str | None = None,
+    calibredb_path: str | None = None,
+    calibre_debug_path: str | None = None,
+    timeout: int = 600,
+) -> dict[str, Any]:
+    """Convert EPUB to AZW3 if needed and generate Kindle Word Wise (.kll) & X-Ray (.asc) via WordDumb."""
+    if not create_word_wise and not create_x_ray:
+        raise KindleServiceError("Select at least one of Word Wise or X-Ray.")
+
+    debug_bin = resolve_calibre_binary("calibre-debug", calibre_debug_path)
+    if not debug_bin:
+        raise KindleServiceError("Calibre's calibre-debug binary was not found.")
+
+    root = library_root or Path(config.get_book_path())
+    book_dir = root / book.path
+    if not book_dir.is_dir():
+        raise KindleServiceError(f"Book folder not found on disk for '{book.title}'.")
+
+    authors = _calibre_author_names(book)
+    cover_file = book_dir / "cover.jpg"
+    has_cover_file = cover_file.is_file()
+
+    # Check if book already has an AZW3 file; if not, convert EPUB/source -> AZW3 with embedded cover
+    # and register it in Calibre so the exact AZW3 matches the WordDumb ASIN/ACR/revision.
+    source_path, source_fmt = _select_book_file(book, "azw3", root)
+    azw3_path: Path | None = source_path if source_fmt == "azw3" else None
+    converted_azw3 = False
+
+    if azw3_path is None:
+        if source_fmt in KFX_CATALOG_ONLY_FORMATS:
+            raise KindleServiceError("DRM-protected KFX books cannot be converted for WordDumb.")
+        calibredb_bin = resolve_calibre_binary("calibredb", calibredb_path)
+        with tempfile.TemporaryDirectory(prefix="worddumb-azw3-") as tmpdir:
+            tmp_azw3 = convert_ebook_file(
+                source_path,
+                "azw3",
+                Path(tmpdir),
+                converter_path=converter_path,
+                cover_path=cover_file if has_cover_file else None,
+                title=book.title,
+                authors=authors,
+            )
+            # Preferred: register via calibredb add_format; fallback: copy beside source in book_dir
+            added_via_cli = False
+            if calibredb_bin:
+                add_proc = run_calibredb(
+                    [calibredb_bin, "add_format", str(book.id), str(tmp_azw3), f"--library-path={root}"],
+                    timeout=120,
+                    retries=1,
+                )
+                if add_proc.returncode == 0:
+                    added_via_cli = True
+            azw3_candidates = sorted(book_dir.glob("*.azw3"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if azw3_candidates:
+                azw3_path = azw3_candidates[0]
+            else:
+                dest_azw3 = book_dir / f"{source_path.stem}.azw3"
+                shutil.copy2(tmp_azw3, dest_azw3)
+                azw3_path = dest_azw3
+                if not added_via_cli:
+                    log.warning("Copied %s into book folder directly (calibredb add_format unavailable).", dest_azw3)
+            converted_azw3 = True
+
+    cmd = [debug_bin, "-r", "WordDumb", "--"]
+    if create_word_wise:
+        cmd.append("-w")
+    if create_x_ray:
+        cmd.append("-x")
+    cmd.append(str(azw3_path))
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=_worddumb_cli_env(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise KindleServiceError(f"WordDumb timed out after {timeout}s for '{book.title}'.") from exc
+    except OSError as exc:
+        raise KindleServiceError(f"Could not launch WordDumb via calibre-debug: {exc}") from exc
+
+    sidecars = find_worddumb_sidecars(book_dir)
+    if proc.returncode != 0 and not sidecars:
+        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+        raise KindleServiceError(f"WordDumb failed: {detail[:300]}")
+
+    names = [p.name for p in sidecars]
+    has_ww = any(n.lower().endswith(".kll") for n in names)
+    has_xray = any(n.lower().endswith(".asc") for n in names)
+    if not sidecars:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise KindleServiceError(
+            f"WordDumb finished without generating sidecar files. {detail[:240]}".strip()
+        )
+
+    return {
+        "book_id": int(book.id),
+        "title": book.title,
+        "converted_azw3": converted_azw3,
+        "azw3_filename": azw3_path.name,
+        "has_word_wise": has_ww,
+        "has_x_ray": has_xray,
+        "sidecars": names,
+    }
+
+
 def send_calibre_book_to_kindle(
     book: Any,
     *,
@@ -465,9 +635,11 @@ def send_calibre_book_to_kindle(
     source_path, source_fmt = _select_book_file(book, fmt, root)
     authors = _calibre_author_names(book)
 
-    cover_file = root / book.path / "cover.jpg"
+    book_dir = root / book.path
+    cover_file = book_dir / "cover.jpg"
     has_cover_file = cover_file.is_file()
     cover_bytes = cover_file.read_bytes() if has_cover_file else None
+    sidecar_paths = find_worddumb_sidecars(book_dir)
 
     converted = False
     with tempfile.TemporaryDirectory(prefix="kindle-send-") as tmpdir:
@@ -486,8 +658,9 @@ def send_calibre_book_to_kindle(
             )
             final_fmt = fmt
             converted = True
-        elif has_cover_file and final_fmt in ("azw3", "mobi", "epub"):
+        elif has_cover_file and final_fmt in ("azw3", "mobi", "epub") and not sidecar_paths:
             # Embed library cover into a temp copy so existing AZW3/MOBI files carry the latest cover
+            # (skip mutating AZW3 when WordDumb sidecars exist so ASIN/revision offsets remain exact).
             ebook_meta_bin = resolve_calibre_binary("ebook-meta")
             if ebook_meta_bin:
                 staged_copy = tmp_path / source_path.name
@@ -514,6 +687,14 @@ def send_calibre_book_to_kindle(
         filename = f"{_safe_stem(book.title, authors)}.{final_fmt}"
         data = send_path.read_bytes()
 
+    sidecar_payload: list[tuple[str, bytes]] = []
+    if final_fmt in ("azw3", "mobi", "kfx") and sidecar_paths:
+        for sc in sidecar_paths:
+            try:
+                sidecar_payload.append((sc.name, sc.read_bytes()))
+            except OSError:
+                pass
+
     try:
         res = bridge.upload_book(
             data=data,
@@ -522,6 +703,7 @@ def send_calibre_book_to_kindle(
             authors=authors,
             uuid=str(getattr(book, "uuid", "") or ""),
             cover_bytes=cover_bytes,
+            sidecars=sidecar_payload or None,
         )
     except KindleBridgeError as exc:
         raise KindleServiceError(str(exc)) from exc
@@ -532,6 +714,7 @@ def send_calibre_book_to_kindle(
         "converted": converted,
         "filename": filename,
         "uploaded": res.get("uploaded") or [],
+        "sidecars_uploaded": res.get("sidecars_uploaded") or [name for name, _ in sidecar_payload],
     }
 
 

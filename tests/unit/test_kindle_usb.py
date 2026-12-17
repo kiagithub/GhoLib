@@ -634,4 +634,61 @@ def test_convert_ebook_file_embeds_cover_and_worker_builds_thumbnail(tmp_path, m
     assert data == b"\xff\xd8\xffJPEG"
 
 
+@pytest.mark.unit
+def test_worddumb_sidecar_generation_and_kindle_sdr_upload(live_bridge, tmp_path, monkeypatch):
+    import subprocess
+    from cps.kindle_usb.service import (
+        find_worddumb_sidecars,
+        generate_worddumb_for_book,
+        get_book_worddumb_status,
+    )
+
+    url, token, _driver, mock_dir = live_bridge
+    client = KindleBridgeClient(base_url=url, token=token)
+
+    lib_root = tmp_path / "calibre-library"
+    book_dir = lib_root / "Niccolo Machiavelli" / "The Prince (27)"
+    book_dir.mkdir(parents=True)
+    (book_dir / "The Prince.azw3").write_bytes(b"AZW3-DATA")
+    (book_dir / "cover.jpg").write_bytes(b"\xff\xd8\xffJPEG")
+
+    book = SimpleNamespace(
+        id=27,
+        title="The Prince",
+        uuid="uuid-prince-27",
+        path="Niccolo Machiavelli/The Prince (27)",
+        has_cover=True,
+        authors=[SimpleNamespace(name="Niccolo Machiavelli")],
+        data=[SimpleNamespace(format="AZW3", name="The Prince")],
+    )
+
+    fake_debug = tmp_path / "calibre-debug"
+    fake_debug.write_text("#!/bin/sh\n")
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, check=False, env=None):
+        assert "-r" in cmd and "WordDumb" in cmd
+        assert "-w" in cmd and "-x" in cmd
+        (book_dir / "LanguageLayer.en.B00TEST123.kll").write_bytes(b"KLL-DATA")
+        (book_dir / "XRAY.entities.B00TEST123.asc").write_bytes(b"XRAY-DATA")
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="Done\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    gen = generate_worddumb_for_book(book, library_root=lib_root, calibre_debug_path=str(fake_debug))
+    assert gen["has_word_wise"] is True
+    assert gen["has_x_ray"] is True
+    assert len(find_worddumb_sidecars(book_dir)) == 2
+
+    status = get_book_worddumb_status(book, library_root=lib_root)
+    assert status["has_word_wise"] is True
+    assert status["has_x_ray"] is True
+
+    # Sending the book via USB automatically uploads the .kll and .asc into the Kindle .sdr folder!
+    sent = send_calibre_book_to_kindle(book, target_format="azw3", client=client, library_root=lib_root)
+    assert len(sent["sidecars_uploaded"]) == 2
+    sdr_dir = mock_dir / "documents" / "The Prince - Niccolo Machiavelli.sdr"
+    assert (sdr_dir / "LanguageLayer.en.B00TEST123.kll").read_bytes() == b"KLL-DATA"
+    assert (sdr_dir / "XRAY.entities.B00TEST123.asc").read_bytes() == b"XRAY-DATA"
+
+
+
 

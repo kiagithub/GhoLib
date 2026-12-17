@@ -37,6 +37,8 @@ from ..kindle_usb.service import (
     SEND_TARGET_FORMATS,
     annotate_library_and_device_books,
     format_bytes,
+    generate_worddumb_for_book,
+    get_book_worddumb_status,
     import_kindle_book_to_library,
     normalize_key,
     send_calibre_book_to_kindle,
@@ -208,6 +210,7 @@ def _serialize_calibre_card(
             rating_source = "calibre"
     st = (statuses or {}).get(("calibre", int(book.id)))
     pages = (page_counts or {}).get(("calibre", int(book.id)))
+    wd = get_book_worddumb_status(book)
     return {
         "id": int(book.id),
         "source": "calibre",
@@ -222,6 +225,8 @@ def _serialize_calibre_card(
         "has_cover": bool(getattr(book, "has_cover", False)),
         "cover_url": _calibre_thumb_url(book),
         "on_kindle": on_kindle,
+        "word_wise": wd["has_word_wise"],
+        "x_ray": wd["has_x_ray"],
         "status": st["status"] if st else "unread",
         "progress_pct": st["progress_pct"] if st else 0,
         "location": "",
@@ -731,6 +736,7 @@ def api_calibre_book_detail(book_id: int):
             "progress_pct": st.progress_pct if st else 0,
             "finished_at": st.finished_at if st else "",
             "other_editions": _find_other_book_editions(book.title or "", authors, exclude_source="calibre", exclude_id=book_id),
+            "worddumb": get_book_worddumb_status(book),
             "play_links": companion_deep_links(title=book.title or "", kind="book"),
         }
     )
@@ -892,6 +898,55 @@ def api_cover_proxy():
         abort(404)
     data, mime = result
     return Response(data, mimetype=mime, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@spa.route("/api/v2/books/calibre/<int:book_id>/worddumb", methods=["POST"])
+@user_login_required
+def api_calibre_book_worddumb(book_id: int):
+    if not (current_user.role_edit() or current_user.role_admin()):
+        abort(403)
+    _refresh_calibre_session()
+    book = (
+        calibre_db.session.query(db.Books)
+        .options(joinedload(db.Books.authors), joinedload(db.Books.data))
+        .filter(db.Books.id == book_id)
+        .first()
+    )
+    if book is None:
+        abort(404)
+    payload = request.get_json(silent=True) or {}
+    create_ww = bool(payload.get("word_wise", True))
+    create_xr = bool(payload.get("x_ray", True))
+    title = book.title or f"Book #{book_id}"
+    app_obj = current_app._get_current_object()
+
+    def _task() -> dict[str, Any]:
+        with app_obj.app_context():
+            _refresh_calibre_session()
+            fresh_book = (
+                calibre_db.session.query(db.Books)
+                .options(joinedload(db.Books.authors), joinedload(db.Books.data))
+                .filter(db.Books.id == book_id)
+                .first()
+            )
+            if fresh_book is None:
+                raise RuntimeError("Book not found")
+            res = generate_worddumb_for_book(
+                fresh_book,
+                create_word_wise=create_ww,
+                create_x_ray=create_xr,
+            )
+            _refresh_calibre_session()
+            parts = []
+            if res.get("has_word_wise"):
+                parts.append("Word Wise")
+            if res.get("has_x_ray"):
+                parts.append("X-Ray")
+            res["message"] = f"Generated {' & '.join(parts) or 'sidecars'} for '{res['title']}'."
+            return res
+
+    job = kindle_jobs.submit(kind="worddumb", title=title, fn=_task, meta={"book_id": book_id})
+    return jsonify({"ok": True, "job": job, "message": f"Queued Word Wise & X-Ray generation for '{title}'."}), 202
 
 
 @spa.route("/api/v2/books/calibre/<int:book_id>/refresh-metadata", methods=["POST"])
@@ -1948,7 +2003,9 @@ def api_kindle_async_send(book_id: int):
             if fresh_book is None:
                 raise RuntimeError("Book not found")
             res = send_calibre_book_to_kindle(fresh_book, target_format=target_format, client=KindleBridgeClient())
-            res["message"] = f"Sent '{res['title']}' ({res['format']}) to Kindle."
+            sidecar_count = len(res.get("sidecars_uploaded") or [])
+            extra = f" + {sidecar_count} Word Wise/X-Ray file{'s' if sidecar_count != 1 else ''}" if sidecar_count else ""
+            res["message"] = f"Sent '{res['title']}' ({res['format']}{extra}) to Kindle."
             return res
 
     job = kindle_jobs.submit(kind="send", title=title, fn=_task, meta={"book_id": book_id, "format": target_format})

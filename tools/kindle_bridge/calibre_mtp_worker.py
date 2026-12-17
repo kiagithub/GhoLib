@@ -17,6 +17,8 @@ import os
 import sys
 from contextlib import redirect_stdout
 from datetime import datetime
+from pathlib import Path
+import shutil
 
 
 def _calibre_version_tuple():
@@ -267,6 +269,61 @@ def _build_kindle_thumbnail(raw_cover: bytes, dev) -> tuple[int, int, bytes]:
         return 0, 0, bytes(raw_cover)
 
 
+def _upload_sidecars_to_kindle(dev, transport: str, uploaded_paths: list, sidecar_paths: list[str]) -> list[str]:
+    """Copy Word Wise (.kll) and X-Ray (.asc) sidecars into the uploaded book's .sdr folder."""
+    if not uploaded_paths or not sidecar_paths:
+        return []
+    valid_sidecars = [Path(p) for p in sidecar_paths if p and os.path.isfile(p)]
+    if not valid_sidecars:
+        return []
+
+    first = uploaded_paths[0]
+    uploaded_names: list[str] = []
+
+    if transport == "mtp":
+        # On Calibre MTP_DEVICE, upload_books returns [(mtp_file, storage_idx), ...]
+        mtp_file = first[0] if isinstance(first, (list, tuple)) and first else first
+        rel_parts = getattr(mtp_file, "mtp_relpath", None)
+        if not rel_parts:
+            return []
+        rel_path = Path(*rel_parts)
+        sdr_rel = rel_path.with_suffix(".sdr")
+        storage = dev.filesystem_cache.storage(dev._main_id)
+        if storage is None:
+            return []
+        for sc in valid_sidecars:
+            dest_path = sdr_rel / sc.name
+            try:
+                parent = dev.ensure_parent(storage, dest_path.parts)
+                with sc.open("rb") as fh:
+                    dev.put_file(parent, sc.name, fh, sc.stat().st_size, replace=True)
+                uploaded_names.append(dest_path.as_posix())
+            except Exception:
+                pass
+        return uploaded_names
+
+    # USBMS (KINDLE2): uploaded_paths contains absolute or _main_prefix-relative paths
+    book_rel = str(first[0] if isinstance(first, (list, tuple)) and first else first)
+    prefix = getattr(dev, "_main_prefix", None)
+    if prefix and not os.path.isabs(book_rel):
+        book_abs = Path(prefix) / book_rel.lstrip("/")
+    else:
+        book_abs = Path(book_rel)
+    sdr_dir = book_abs.with_suffix(".sdr")
+    try:
+        sdr_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    for sc in valid_sidecars:
+        dest = sdr_dir / sc.name
+        try:
+            shutil.copy2(sc, dest)
+            uploaded_names.append(str(dest))
+        except OSError:
+            pass
+    return uploaded_names
+
+
 def _run_command(argv: list[str]) -> dict:
     if not argv:
         return {"ok": False, "error": "Missing command"}
@@ -337,6 +394,12 @@ def _run_command(argv: list[str]) -> dict:
 
             booklist = dev.books(oncard=None)
             paths = dev.upload_books([file_path], [filename], on_card=None, metadata=[mi])
+            sidecars_uploaded = _upload_sidecars_to_kindle(
+                dev,
+                transport,
+                list(paths or []),
+                list(payload.get("sidecar_paths") or []),
+            )
             try:
                 dev.add_books_to_metadata(paths, [mi], [booklist, None, None])
                 dev.sync_booklists([booklist, None, None])
@@ -353,6 +416,7 @@ def _run_command(argv: list[str]) -> dict:
                 "device": summary,
                 "uploaded": [str(p) for p in (paths or [])],
                 "cover_uploaded": bool(raw_cover),
+                "sidecars_uploaded": sidecars_uploaded,
             }
 
         if cmd == "download":
