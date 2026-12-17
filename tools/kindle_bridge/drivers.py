@@ -25,6 +25,138 @@ DEFAULT_CALIBRE_DEBUG_PATHS = (
     "/usr/bin/calibre-debug",
 )
 SUPPORTED_EBOOK_EXTS = {".azw3", ".azw", ".mobi", ".kfx", ".pdf", ".epub", ".txt", ".prc"}
+USBMS_SUPPORTED_FORMATS = ["azw", "mobi", "azw3", "prc", "azw1", "tpz", "azw4", "kfx", "pobi", "pdf", "txt"]
+
+
+def find_usbms_kindle_mount(volumes_root: Path = Path("/Volumes")) -> Path | None:
+    """Return the mounted macOS USB Mass Storage Kindle volume path if present."""
+    try:
+        if not volumes_root.is_dir():
+            return None
+        candidates = sorted(volumes_root.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return None
+
+    for vol in candidates:
+        try:
+            if not vol.is_dir() or vol.is_symlink():
+                continue
+            docs_dir = vol / "documents"
+            if not docs_dir.is_dir():
+                continue
+            name_lower = vol.name.lower()
+            has_system = (vol / "system").is_dir()
+            has_version = (vol / "system" / "version.txt").is_file()
+            driveinfo = vol / "driveinfo.calibre"
+            has_kindle_driveinfo = False
+            if driveinfo.is_file():
+                try:
+                    has_kindle_driveinfo = "kindle" in driveinfo.read_text(encoding="utf-8", errors="ignore").lower()
+                except OSError:
+                    pass
+            if ("kindle" in name_lower and has_system) or has_version or has_kindle_driveinfo:
+                return vol
+        except OSError:
+            continue
+    return None
+
+
+def _read_usbms_kindle_summary(mount_path: Path, calibre_version: str | None = None) -> dict[str, Any]:
+    """Read Kindle volume metadata & disk usage in milliseconds without spawning calibre-debug."""
+    name = "Amazon Kindle"
+    serial = ""
+    detected_calibre_ver = calibre_version
+    driveinfo = mount_path / "driveinfo.calibre"
+    if driveinfo.is_file():
+        try:
+            info = json.loads(driveinfo.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(info, dict):
+                if info.get("device_name"):
+                    name = str(info["device_name"])
+                if info.get("device_store_uuid"):
+                    serial = str(info["device_store_uuid"])
+                if not detected_calibre_ver and info.get("calibre_version"):
+                    detected_calibre_ver = str(info["calibre_version"])
+        except Exception:
+            pass
+    try:
+        usage = shutil.disk_usage(mount_path)
+        total_bytes = int(usage.total) if usage.total > 0 else None
+        free_bytes = int(usage.free) if usage.free >= 0 else None
+    except OSError:
+        total_bytes = None
+        free_bytes = None
+    return {
+        "name": name,
+        "model": name,
+        "serial": serial,
+        "transport": "usbms",
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+        "supported_formats": list(USBMS_SUPPORTED_FORMATS),
+        "calibre_version": detected_calibre_ver,
+        "mtp_ready_2024": True,
+    }
+
+
+def _scan_usbms_kindle_books(mount_path: Path) -> list[dict[str, Any]]:
+    """Scan a mounted USBMS Kindle's documents folder directly in Python (<25ms)."""
+    meta_by_lpath: dict[str, dict[str, Any]] = {}
+    meta_file = mount_path / "metadata.calibre"
+    if meta_file.is_file():
+        try:
+            raw_meta = json.loads(meta_file.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw_meta, list):
+                for entry in raw_meta:
+                    if isinstance(entry, dict) and entry.get("lpath"):
+                        norm_lpath = str(entry["lpath"]).replace("\\", "/").lstrip("/")
+                        meta_by_lpath[norm_lpath] = entry
+        except Exception:
+            pass
+
+    docs_dir = mount_path / "documents"
+    if not docs_dir.is_dir():
+        return []
+
+    books: list[dict[str, Any]] = []
+    for root, dirs, files in os.walk(docs_dir):
+        # Skip hidden dirs and Kindle sidecar (.sdr) directories for speed.
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not d.lower().endswith(".sdr")]
+        root_path = Path(root)
+        for fname in files:
+            if fname.startswith("."):
+                continue
+            fpath = root_path / fname
+            ext = fpath.suffix.lower()
+            if ext not in SUPPORTED_EBOOK_EXTS:
+                continue
+            try:
+                stat = fpath.stat()
+            except OSError:
+                continue
+            lpath = fpath.relative_to(mount_path).as_posix()
+            info = meta_by_lpath.get(lpath, {})
+            raw_authors = info.get("authors")
+            if isinstance(raw_authors, list):
+                authors = [str(a) for a in raw_authors if a]
+            elif isinstance(raw_authors, str) and raw_authors.strip():
+                authors = [raw_authors.strip()]
+            else:
+                authors = []
+            title = str(info.get("title") or "").strip() or fpath.stem
+            books.append(
+                {
+                    "path": str(fpath),
+                    "lpath": lpath,
+                    "title": title,
+                    "authors": authors,
+                    "format": ext.lstrip("."),
+                    "size": int(stat.st_size),
+                    "uuid": str(info.get("uuid") or ""),
+                    "modified": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                }
+            )
+    return books
 
 
 class KindleDriverError(RuntimeError):
@@ -63,11 +195,11 @@ class KindleDriver(ABC):
         """Return driver availability and version info."""
 
     @abstractmethod
-    def probe(self) -> dict[str, Any]:
+    def probe(self, force: bool = False) -> dict[str, Any]:
         """Check whether a Kindle is currently connected."""
 
     @abstractmethod
-    def list_books(self) -> dict[str, Any]:
+    def list_books(self, force: bool = False) -> dict[str, Any]:
         """List books stored on the connected Kindle."""
 
     @abstractmethod
@@ -106,10 +238,12 @@ class CalibreDeviceDriver(KindleDriver):
         timeout: int = 120,
         probe_cache_ttl: float = 6.0,
         background_poll: bool = True,
+        volumes_root: Path | None = None,
     ):
         self.calibre_debug_path = self._resolve_binary(calibre_debug_path)
         self.timeout = timeout
         self.probe_cache_ttl = probe_cache_ttl
+        self.volumes_root = volumes_root if volumes_root is not None else Path("/Volumes")
         self._lock = threading.Lock()
         self._health_cache: dict[str, Any] | None = None
         self._probe_cache: dict[str, Any] = {
@@ -122,7 +256,7 @@ class CalibreDeviceDriver(KindleDriver):
         self._probe_cache_at: float = 0.0
         self._books_cache: dict[str, Any] | None = None
         self._books_cache_at: float = 0.0
-        self._books_cache_ttl: float = 15.0
+        self._books_cache_ttl: float = 30.0
         self._stop_event = threading.Event()
         if background_poll and self.calibre_debug_path:
             t = threading.Thread(target=self._poll_loop, name="kindle-probe-poller", daemon=True)
@@ -131,7 +265,14 @@ class CalibreDeviceDriver(KindleDriver):
     def _poll_loop(self) -> None:
         """Refresh USB/MTP device status in the background so /device responds in <1ms."""
         while not self._stop_event.is_set():
-            if self._lock.acquire(blocking=False):
+            # Fast-path USBMS check doesn't need the calibre-debug lock at all.
+            mount = find_usbms_kindle_mount(self.volumes_root)
+            if mount is not None:
+                try:
+                    self._refresh_probe_usbms(mount)
+                except Exception:
+                    pass
+            elif self._lock.acquire(blocking=False):
                 self._lock.release()
                 try:
                     self._refresh_probe_sync()
@@ -139,7 +280,24 @@ class CalibreDeviceDriver(KindleDriver):
                     pass
             self._stop_event.wait(self.probe_cache_ttl)
 
+    def _refresh_probe_usbms(self, mount: Path) -> dict[str, Any]:
+        cal_ver = (self._health_cache or {}).get("calibre_version")
+        summary = _read_usbms_kindle_summary(mount, calibre_version=cal_ver)
+        result = {
+            "connected": True,
+            "device": summary,
+            "calibre_version": summary.get("calibre_version"),
+            "mtp_ready_2024": True,
+            "warning": None,
+        }
+        self._probe_cache = result
+        self._probe_cache_at = time.monotonic()
+        return dict(result)
+
     def _refresh_probe_sync(self) -> dict[str, Any]:
+        mount = find_usbms_kindle_mount(self.volumes_root)
+        if mount is not None:
+            return self._refresh_probe_usbms(mount)
         res = self._run_worker("probe")
         result = {
             "connected": bool(res.get("connected")),
@@ -235,16 +393,44 @@ class CalibreDeviceDriver(KindleDriver):
         self._health_cache = result
         return dict(result)
 
-    def probe(self) -> dict[str, Any]:
-        # Always return the latest background-polled snapshot immediately so web UI
-        # navigation is never blocked waiting on USB/MTP enumeration.
-        if self._probe_cache_at > 0:
-            return dict(self._probe_cache)
+    def probe(self, force: bool = False) -> dict[str, Any]:
+        # Always check for a mounted USBMS Kindle first (<2ms, zero subprocesses).
+        mount = find_usbms_kindle_mount(self.volumes_root)
+        if mount is not None:
+            return self._refresh_probe_usbms(mount)
+        if not force and self._probe_cache_at > 0 and self._probe_cache is not None:
+            # If the cached snapshot was USBMS and the volume disappeared, don't stay stale.
+            cached_transport = ((self._probe_cache.get("device") or {}).get("transport") or "").lower()
+            if cached_transport != "usbms":
+                return dict(self._probe_cache)
         return self._refresh_probe_sync()
 
-    def list_books(self) -> dict[str, Any]:
+    def list_books(self, force: bool = False) -> dict[str, Any]:
+        # Fast path for mounted USB Mass Storage Kindles (/Volumes/Kindle):
+        # scans in ~15ms without spawning calibre-debug or blocking on MTP locks.
+        mount = find_usbms_kindle_mount(self.volumes_root)
+        if mount is not None:
+            now = time.monotonic()
+            if (
+                not force
+                and self._books_cache is not None
+                and ((self._books_cache.get("device") or {}).get("transport") == "usbms")
+                and (now - self._books_cache_at) < 3.0
+            ):
+                return dict(self._books_cache)
+            probe_res = self._refresh_probe_usbms(mount)
+            books = _scan_usbms_kindle_books(mount)
+            result = {
+                "connected": True,
+                "device": probe_res["device"],
+                "books": books,
+            }
+            self._books_cache = result
+            self._books_cache_at = time.monotonic()
+            return dict(result)
+
         now = time.monotonic()
-        if self._books_cache is not None and (now - self._books_cache_at) < self._books_cache_ttl:
+        if not force and self._books_cache is not None and (now - self._books_cache_at) < self._books_cache_ttl:
             return dict(self._books_cache)
         res = self._run_worker("books")
         self._probe_cache = {
@@ -392,12 +578,12 @@ class MockKindleDriver(KindleDriver):
             "warning": None,
         }
 
-    def probe(self) -> dict[str, Any]:
+    def probe(self, force: bool = False) -> dict[str, Any]:
         if self._ejected:
             return {"connected": False, "device": None, "calibre_version": "mock-8.0", "mtp_ready_2024": True}
         return {"connected": True, "device": self._summary(), "calibre_version": "mock-8.0", "mtp_ready_2024": True}
 
-    def list_books(self) -> dict[str, Any]:
+    def list_books(self, force: bool = False) -> dict[str, Any]:
         if self._ejected:
             return {"connected": False, "device": None, "books": []}
         with self._lock:

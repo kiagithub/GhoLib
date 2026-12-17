@@ -20,6 +20,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import parse_qs, urlsplit
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,7 +61,10 @@ def handle_bridge_request(
     if not _is_authorized(headers, token):
         return _json_response(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
 
-    path = raw_path.split("?", 1)[0]
+    parsed = urlsplit(raw_path)
+    path = parsed.path
+    query = parse_qs(parsed.query)
+    force_refresh = any(v.lower() in ("1", "true", "yes") for v in query.get("refresh", []))
     verb = method.upper()
 
     try:
@@ -68,9 +72,12 @@ def handle_bridge_request(
             if path == "/health":
                 return _json_response(HTTPStatus.OK, driver.health())
             if path == "/device":
-                return _json_response(HTTPStatus.OK, driver.probe())
+                return _json_response(HTTPStatus.OK, driver.probe(force=force_refresh) if force_refresh else driver.probe())
             if path == "/device/books":
-                return _json_response(HTTPStatus.OK, driver.list_books())
+                return _json_response(
+                    HTTPStatus.OK,
+                    driver.list_books(force=force_refresh) if force_refresh else driver.list_books(),
+                )
             return _json_response(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         if verb == "POST":

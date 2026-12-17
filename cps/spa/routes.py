@@ -364,9 +364,29 @@ def api_settings_update():
     return jsonify({"ok": True, "message": "Settings saved."})
 
 
+def _refresh_calibre_session() -> None:
+    """Release any stale SQLite read snapshot so external calibredb writes appear immediately."""
+    sess = getattr(calibre_db, "session", None)
+    if sess is None:
+        return
+    try:
+        has_pending = bool(
+            getattr(sess, "new", None)
+            or getattr(sess, "dirty", None)
+            or getattr(sess, "deleted", None)
+        )
+        if not has_pending and hasattr(sess, "rollback"):
+            sess.rollback()
+        if hasattr(sess, "expire_all"):
+            sess.expire_all()
+    except Exception:
+        pass
+
+
 @spa.route("/api/v2/me", methods=["GET"])
 @user_login_required
 def api_me():
+    _refresh_calibre_session()
     calibre_count = calibre_db.session.query(db.Books).count()
     personal_count = ub.session.query(ExternalBook).count()
     movies_count = ub.session.query(Movie).count()
@@ -408,6 +428,7 @@ def api_me():
 @spa.route("/api/v2/home", methods=["GET"])
 @user_login_required
 def api_home():
+    _refresh_calibre_session()
     statuses = _status_map()
     calibre_recent = (
         calibre_db.session.query(db.Books)
@@ -453,6 +474,7 @@ def api_home():
 @spa.route("/api/v2/books", methods=["GET"])
 @user_login_required
 def api_books():
+    _refresh_calibre_session()
     q = (request.args.get("q") or "").strip().lower()
     source = (request.args.get("source") or "all").strip().lower()
     sort = (request.args.get("sort") or "recent").strip().lower()
@@ -552,6 +574,7 @@ def _find_other_book_editions(title: str, authors: list[str], *, exclude_source:
 @spa.route("/api/v2/books/calibre/<int:book_id>", methods=["GET"])
 @user_login_required
 def api_calibre_book_detail(book_id: int):
+    _refresh_calibre_session()
     book = (
         calibre_db.session.query(db.Books)
         .options(
@@ -1673,14 +1696,16 @@ def api_serve_personal_book_cover(book_id: int):
 @spa.route("/api/v2/kindle", methods=["GET"])
 @user_login_required
 def api_kindle_overview():
+    _refresh_calibre_session()
+    force_refresh = (request.args.get("refresh") or "").strip().lower() in ("1", "true", "yes")
     client = KindleBridgeClient()
     health = client.health()
-    status_snapshot = client.get_device() if health.get("reachable") else {}
+    status_snapshot = client.get_device(force=force_refresh) if health.get("reachable") else {}
     if status_snapshot.get("warning") and not health.get("warning"):
         health["warning"] = status_snapshot["warning"]
 
     books_state = (
-        client.list_books()
+        client.list_books(force=force_refresh)
         if (health.get("reachable") and status_snapshot.get("connected"))
         else {"connected": False, "device": None, "books": [], "error": health.get("error")}
     )
@@ -1744,11 +1769,9 @@ def _queue_single_kindle_import(app_obj, *, device_path: str, title: str, author
                 title=title,
                 authors=authors,
                 client=KindleBridgeClient(),
+                on_book_added=lambda _bid: _refresh_calibre_session(),
             )
-            try:
-                calibre_db.session.expire_all()
-            except Exception:
-                pass
+            _refresh_calibre_session()
             extras = []
             if res.get("metadata_enriched"):
                 extras.append("metadata")
@@ -3678,7 +3701,7 @@ def api_books_upload():
     import subprocess
     import tempfile
     from werkzeug.utils import secure_filename
-    from ..kindle_usb.service import _parse_calibredb_added_id, resolve_calibre_binary
+    from ..kindle_usb.service import _parse_calibredb_added_id, resolve_calibre_binary, run_calibredb
 
     files = request.files.getlist("files") or request.files.getlist("file")
     files = [f for f in files if f and f.filename]
@@ -3713,19 +3736,19 @@ def api_books_upload():
                 f"--library-path={lib_dir}",
             ]
             try:
-                proc = subprocess.run(add_cmd, capture_output=True, text=True, timeout=120, check=False)
+                proc = run_calibredb(add_cmd, timeout=120, retries=1)
             except (subprocess.TimeoutExpired, OSError) as exc:
                 errors.append(f"{raw_name}: import failed ({exc}).")
                 continue
-            if proc.returncode != 0:
+            book_id = _parse_calibredb_added_id(proc.stdout + "\n" + proc.stderr)
+            if proc.returncode != 0 and book_id is None:
                 detail = (proc.stderr or proc.stdout or "Unknown calibredb error").strip()
                 errors.append(f"{raw_name}: {detail[:200]}")
                 continue
-            book_id = _parse_calibredb_added_id(proc.stdout + "\n" + proc.stderr)
             imported.append({"filename": raw_name, "book_id": book_id})
 
     if imported:
-        calibre_db.session.expire_all()
+        _refresh_calibre_session()
 
     if not imported and errors:
         return jsonify({"ok": False, "error": errors[0], "errors": errors}), 400

@@ -5,9 +5,11 @@ import { apiGet, apiPost, type BookCard } from "../api";
 import { BookCoverCard } from "../components/MediaCards";
 
 export function BooksPage({
+  refreshTick = 0,
   onOpenAddBook,
   onJobsQueued,
 }: {
+  refreshTick?: number;
   onOpenAddBook: () => void;
   onJobsQueued: () => void;
 }) {
@@ -28,29 +30,40 @@ export function BooksPage({
   const [msg, setMsg] = useState("");
   const q = searchParams.get("q") || "";
 
-  const loadBooks = useCallback(() => {
-    setLoading(true);
-    const params = new URLSearchParams({
-      source,
-      sort,
-      group: groupEditions ? "1" : "0",
-    });
-    if (statusFilter) params.set("status", statusFilter);
-    apiGet<{ books: BookCard[]; missing_covers?: number; missing_pages?: number; missing_ratings?: number }>(
-      `/api/v2/books?${params.toString()}`
-    )
-      .then((res) => {
-        setBooks(res.books);
-        setMissingCovers(res.missing_covers || 0);
-        setMissingPages(res.missing_pages || 0);
-        setMissingRatings(res.missing_ratings || 0);
-      })
-      .finally(() => setLoading(false));
-  }, [source, sort, statusFilter, groupEditions]);
+  const loadBooks = useCallback(
+    (silent = false) => {
+      if (!silent) setLoading(true);
+      const params = new URLSearchParams({
+        source,
+        sort,
+        group: groupEditions ? "1" : "0",
+      });
+      if (statusFilter) params.set("status", statusFilter);
+      apiGet<{ books: BookCard[]; missing_covers?: number; missing_pages?: number; missing_ratings?: number }>(
+        `/api/v2/books?${params.toString()}`
+      )
+        .then((res) => {
+          setBooks(res.books);
+          setMissingCovers(res.missing_covers || 0);
+          setMissingPages(res.missing_pages || 0);
+          setMissingRatings(res.missing_ratings || 0);
+        })
+        .finally(() => {
+          if (!silent) setLoading(false);
+        });
+    },
+    [source, sort, statusFilter, groupEditions]
+  );
 
   useEffect(() => {
-    loadBooks();
+    loadBooks(false);
   }, [loadBooks]);
+
+  useEffect(() => {
+    if (refreshTick > 0) {
+      loadBooks(true);
+    }
+  }, [refreshTick, loadBooks]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();

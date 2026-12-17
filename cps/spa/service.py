@@ -19,6 +19,7 @@ from ..kindle_usb.service import (
     fetch_online_metadata_and_cover,
     normalize_key,
     resolve_calibre_binary,
+    run_calibredb,
     search_core_title,
     search_metadata_candidates,
 )
@@ -217,7 +218,7 @@ def refresh_calibre_book_metadata(
         if cover_path is not None:
             cmd.extend(["--field", f"cover:{cover_path}"])
         cmd.append(f"--library-path={lib_dir}")
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        proc = run_calibredb(cmd, timeout=60, retries=1)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout or "calibredb set_metadata failed")[:300])
 

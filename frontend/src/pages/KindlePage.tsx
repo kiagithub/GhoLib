@@ -10,7 +10,7 @@ import {
   Unplug,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiGet, apiPost, type KindleBookItem, type KindleJob, type KindleOverview } from "../api";
 
@@ -23,55 +23,73 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
   const [selectedPaths, setSelectedPaths] = useState<Record<string, boolean>>({});
   const [sendFormats, setSendFormats] = useState<Record<number, string>>({});
   const [importFormats, setImportFormats] = useState<Record<string, string>>({});
+  const completedJobIdsRef = useRef<Set<string>>(new Set());
 
   const appendLog = useCallback((level: "info" | "ok" | "warn", text: string) => {
     const ts = new Date().toLocaleTimeString([], { hour12: false });
     setStatusLog((prev) => [{ ts, level, text }, ...prev].slice(0, 12));
   }, []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    appendLog("info", "Querying Mac Kindle USB bridge (/api/v2/kindle)...");
-    try {
-      const res = await apiGet<KindleOverview>("/api/v2/kindle");
-      setData(res);
-      if (!res.health.reachable) {
-        appendLog("warn", `Bridge unreachable${res.bridge_url ? ` at ${res.bridge_url}` : ""}: ${res.health.error || "offline"}`);
-      } else if (!res.connected) {
-        appendLog(
-          "info",
-          `Bridge online (${res.health.driver || "calibre-mtp"}, Calibre ${res.health.calibre_version || "?"}) — waiting for Kindle USB connection.`
-        );
-      } else {
-        appendLog(
-          "ok",
-          `Connected: ${res.device?.name || "Kindle"} (${(res.device?.transport || "usb").toUpperCase()}) · ${res.device_books.length} books${res.storage ? ` · ${res.storage.free} free` : ""}`
-        );
+  const load = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      const endpoint = forceRefresh ? "/api/v2/kindle?refresh=1" : "/api/v2/kindle";
+      appendLog("info", `Querying Mac Kindle USB bridge (${endpoint})...`);
+      try {
+        const res = await apiGet<KindleOverview>(endpoint);
+        for (const j of res.jobs || []) {
+          if (j.status === "done") completedJobIdsRef.current.add(j.id);
+        }
+        setData(res);
+        if (!res.health.reachable) {
+          appendLog(
+            "warn",
+            `Bridge unreachable${res.bridge_url ? ` at ${res.bridge_url}` : ""}: ${res.health.error || "offline"}`
+          );
+        } else if (!res.connected) {
+          appendLog(
+            "info",
+            `Bridge online (${res.health.driver || "calibre-mtp"}, Calibre ${res.health.calibre_version || "?"}) — waiting for Kindle USB connection.`
+          );
+        } else {
+          appendLog(
+            "ok",
+            `Connected: ${res.device?.name || "Kindle"} (${(res.device?.transport || "usb").toUpperCase()}) · ${res.device_books.length} books${res.storage ? ` · ${res.storage.free} free` : ""}`
+          );
+        }
+      } catch (err) {
+        appendLog("warn", err instanceof Error ? err.message : "Failed to reach Kindle endpoint.");
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      appendLog("warn", err instanceof Error ? err.message : "Failed to reach Kindle endpoint.");
-    } finally {
-      setLoading(false);
-    }
-  }, [appendLog]);
+    },
+    [appendLog]
+  );
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
-  // Poll active background jobs every 2.5s while any job is queued/running
+  // Poll active background jobs every 2s and refresh immediately as EACH import completes
   useEffect(() => {
     const hasActive = (data?.jobs || []).some((j) => j.status === "queued" || j.status === "running");
     if (!hasActive) return;
     const timer = window.setInterval(async () => {
       const res = await apiGet<{ jobs: KindleJob[] }>("/api/v2/kindle/jobs");
       setData((prev) => (prev ? { ...prev, jobs: res.jobs } : prev));
+      let newlyCompleted = false;
+      for (const j of res.jobs || []) {
+        if (j.status === "done" && !completedJobIdsRef.current.has(j.id)) {
+          completedJobIdsRef.current.add(j.id);
+          newlyCompleted = true;
+        }
+      }
       onJobsUpdated();
       const stillActive = res.jobs.some((j) => j.status === "queued" || j.status === "running");
-      if (!stillActive) {
-        load();
+      if (newlyCompleted || !stillActive) {
+        load(false);
       }
-    }, 2500);
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [data?.jobs, load, onJobsUpdated]);
 
@@ -131,12 +149,12 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
   const handleDelete = async (item: KindleBookItem) => {
     if (!window.confirm(`Remove "${item.clean_title || item.title}" from your Kindle?`)) return;
     await apiPost("/api/v2/kindle/delete", { path: item.path || item.lpath });
-    load();
+    load(true);
   };
 
   const handleEject = async () => {
     await apiPost("/api/v2/kindle/eject");
-    load();
+    load(true);
   };
 
   const filteredDeviceBooks = useMemo(() => {
@@ -173,7 +191,7 @@ export function KindlePage({ onJobsUpdated }: { onJobsUpdated: () => void }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={load}
+            onClick={() => load(true)}
             className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#162133] hover:bg-slate-800 text-xs font-medium text-slate-200 leading-none whitespace-nowrap border border-slate-700/70 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? "animate-spin" : ""}`} /> Refresh

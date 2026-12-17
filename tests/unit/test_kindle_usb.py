@@ -248,7 +248,7 @@ def test_import_kindle_kfx_adds_file_metadata_and_cover_to_calibre(live_bridge, 
 
     calls = []
 
-    def fake_run(cmd, capture_output=True, text=True, timeout=None, check=False):
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, check=False, env=None, **_kwargs):
         calls.append(cmd)
         if "add" in cmd:
             return SimpleNamespace(returncode=0, stdout="Added book ids: 7\n", stderr="")
@@ -467,3 +467,113 @@ def test_kfx_import_catalogs_as_personal_kindle_book(tmp_path, monkeypatch):
     finally:
         sess.close()
         engine.dispose()
+
+
+@pytest.mark.unit
+def test_usbms_kindle_fast_path_scans_without_calibre_debug(tmp_path):
+    from tools.kindle_bridge.drivers import CalibreDeviceDriver, find_usbms_kindle_mount
+
+    volumes = tmp_path / "Volumes"
+    kindle = volumes / "Kindle"
+    (kindle / "system").mkdir(parents=True)
+    docs = kindle / "documents" / "Downloads" / "Items01"
+    docs.mkdir(parents=True)
+    (docs / "Shadow & Claw_B008S0E77Q.kfx").write_bytes(b"kfx-data")
+    # Hidden AppleDouble file and .sdr sidecar must be ignored
+    (docs / "._Shadow & Claw_B008S0E77Q.kfx").write_bytes(b"appledouble")
+    sdr = docs / "Shadow & Claw_B008S0E77Q.sdr"
+    sdr.mkdir()
+    (sdr / "note.txt").write_text("sidecar", encoding="utf-8")
+
+    (kindle / "driveinfo.calibre").write_text(
+        json.dumps({"device_name": "Amazon Kindle", "device_store_uuid": "uuid-123", "calibre_version": "9.19.0"}),
+        encoding="utf-8",
+    )
+    (kindle / "metadata.calibre").write_text(
+        json.dumps(
+            [
+                {
+                    "lpath": "documents/Downloads/Items01/Shadow & Claw_B008S0E77Q.kfx",
+                    "title": "Shadow & Claw",
+                    "authors": ["Gene Wolfe"],
+                    "uuid": "book-uuid-1",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert find_usbms_kindle_mount(volumes) == kindle
+
+    # Even with no calibre-debug binary, USBMS fast path probes & lists books immediately
+    driver = CalibreDeviceDriver(calibre_debug_path="/nonexistent/calibre-debug", background_poll=False, volumes_root=volumes)
+    driver.calibre_debug_path = None
+
+    probe_res = driver.probe()
+    assert probe_res["connected"] is True
+    assert probe_res["device"]["transport"] == "usbms"
+    assert probe_res["device"]["name"] == "Amazon Kindle"
+
+    books_res = driver.list_books(force=True)
+    assert books_res["connected"] is True
+    assert len(books_res["books"]) == 1
+    book = books_res["books"][0]
+    assert book["title"] == "Shadow & Claw"
+    assert book["authors"] == ["Gene Wolfe"]
+    assert book["format"] == "kfx"
+    assert book["uuid"] == "book-uuid-1"
+
+    # Also verify ?refresh=1 query param routes cleanly through handle_bridge_request
+    status, _headers, body = handle_bridge_request(
+        driver=driver,
+        method="GET",
+        raw_path="/device/books?refresh=1",
+        headers={},
+    )
+    assert int(status) == 200
+    payload = json.loads(body.decode("utf-8"))
+    assert payload["connected"] is True
+    assert len(payload["books"]) == 1
+
+
+@pytest.mark.unit
+def test_run_calibredb_serializes_strips_pythonpath_and_retries_transient_crash(monkeypatch):
+    import subprocess
+    from cps.kindle_usb import service as kindle_service
+
+    monkeypatch.setenv("PYTHONPATH", "/app/gholib:/app/gholib/scripts")
+    calls = []
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, check=False, env=None):
+        calls.append({"cmd": cmd, "env": dict(env or {})})
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(
+                cmd, returncode=-6, stdout="", stderr="munmap_chunk(): invalid pointer\n"
+            )
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="Added book ids: 42\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(kindle_service.time, "sleep", lambda _s: None)
+
+    proc = kindle_service.run_calibredb(["/usr/bin/calibredb", "add", "/tmp/a.kfx"], retries=1)
+    assert proc.returncode == 0
+    assert len(calls) == 2
+    assert "PYTHONPATH" not in calls[0]["env"]
+    assert calls[0]["env"].get("QT_QPA_PLATFORM") == "offscreen"
+    assert calls[0]["env"].get("CALIBRE_CONFIG_DIR")
+
+    # If calibredb add already emitted an Added book id before crashing on exit, do NOT retry (no duplicate!)
+    calls.clear()
+
+    def fake_run_post_commit_crash(cmd, capture_output=True, text=True, timeout=None, check=False, env=None):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd, returncode=-6, stdout="Added book ids: 99\n", stderr="munmap_chunk(): invalid pointer\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_post_commit_crash)
+    proc2 = kindle_service.run_calibredb(["/usr/bin/calibredb", "add", "/tmp/b.kfx"], retries=1)
+    assert len(calls) == 1
+    assert kindle_service._parse_calibredb_added_id(proc2.stdout + "\n" + proc2.stderr) == 99
+
+

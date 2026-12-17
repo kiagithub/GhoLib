@@ -115,7 +115,7 @@ class KindleBridgeClient:
                 "error": str(exc),
             }
 
-    def get_device(self) -> dict[str, Any]:
+    def get_device(self, force: bool = False) -> dict[str, Any]:
         if not self.is_configured:
             return {
                 "configured": False,
@@ -126,7 +126,8 @@ class KindleBridgeClient:
                 "error": None,
             }
         try:
-            data = self._request("GET", "/device", timeout=min(self.status_timeout, 2.5)).json()
+            endpoint = "/device?refresh=1" if force else "/device"
+            data = self._request("GET", endpoint, timeout=min(self.status_timeout, 5.0 if force else 2.5)).json()
             warning = data.get("warning")
             if not warning and data.get("calibre_version") and data.get("mtp_ready_2024") is False:
                 warning = (
@@ -151,7 +152,7 @@ class KindleBridgeClient:
                 "error": str(exc),
             }
 
-    def list_books(self) -> dict[str, Any]:
+    def list_books(self, force: bool = False) -> dict[str, Any]:
         if not self.is_configured:
             return {
                 "configured": False,
@@ -162,7 +163,8 @@ class KindleBridgeClient:
                 "error": None,
             }
         try:
-            data = self._request("GET", "/device/books", timeout=max(self.status_timeout, 30.0)).json()
+            endpoint = "/device/books?refresh=1" if force else "/device/books"
+            data = self._request("GET", endpoint, timeout=max(self.status_timeout, 30.0)).json()
             return {
                 "configured": True,
                 "bridge_reachable": True,

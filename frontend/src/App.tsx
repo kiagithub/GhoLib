@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { apiGet, setCsrfToken, type KindleJob, type MeResponse } from "./api";
 import { AddEditBookModal } from "./components/AddEditBookModal";
@@ -29,6 +29,7 @@ export function App() {
   const [addBookOpen, setAddBookOpen] = useState(false);
   const [addMovieOpen, setAddMovieOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const seenDoneJobsRef = useRef<Set<string> | null>(null);
 
   const triggerRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
@@ -43,6 +44,34 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  const refreshJobs = useCallback(() => {
+    if (window.location.pathname.endsWith("/login")) return;
+    apiGet<{ jobs: KindleJob[] }>("/api/v2/kindle/jobs")
+      .then((res) => {
+        const jobs = res.jobs || [];
+        const running = jobs.filter((j) => j.status === "queued" || j.status === "running");
+        setActiveJobs(running);
+
+        const doneIds = jobs.filter((j) => j.status === "done").map((j) => j.id);
+        if (seenDoneJobsRef.current === null) {
+          seenDoneJobsRef.current = new Set(doneIds);
+          return;
+        }
+        let hasNewDone = false;
+        for (const id of doneIds) {
+          if (!seenDoneJobsRef.current.has(id)) {
+            seenDoneJobsRef.current.add(id);
+            hasNewDone = true;
+          }
+        }
+        if (hasNewDone) {
+          refreshMe();
+          triggerRefresh();
+        }
+      })
+      .catch(() => {});
+  }, [refreshMe, triggerRefresh]);
+
   const refreshStatus = useCallback(() => {
     if (window.location.pathname.endsWith("/login")) return;
     apiGet<{ connected: boolean; device?: { name?: string } }>("/api/v2/kindle/status")
@@ -52,13 +81,8 @@ export function App() {
       })
       .catch(() => {});
 
-    apiGet<{ jobs: KindleJob[] }>("/api/v2/kindle/jobs")
-      .then((res) => {
-        const running = (res.jobs || []).filter((j) => j.status === "queued" || j.status === "running");
-        setActiveJobs(running);
-      })
-      .catch(() => {});
-  }, []);
+    refreshJobs();
+  }, [refreshJobs]);
 
   useEffect(() => {
     if (!window.location.pathname.endsWith("/login")) {
@@ -68,6 +92,13 @@ export function App() {
     const timer = window.setInterval(refreshStatus, 10000);
     return () => window.clearInterval(timer);
   }, [refreshMe, refreshStatus]);
+
+  // Fast 2s job polling across ALL tabs whenever background imports/sends are active
+  useEffect(() => {
+    if (activeJobs.length === 0) return;
+    const timer = window.setInterval(refreshJobs, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeJobs.length, refreshJobs]);
 
   return (
     <BrowserRouter basename="/app">
@@ -99,7 +130,7 @@ export function App() {
             index
             element={
               <HomePage
-                key={refreshTick}
+                refreshTick={refreshTick}
                 me={me}
                 kindleConnected={kindleConnected}
                 onOpenAddBook={() => setAddBookOpen(true)}
@@ -111,7 +142,7 @@ export function App() {
             path="books"
             element={
               <BooksPage
-                key={refreshTick}
+                refreshTick={refreshTick}
                 onOpenAddBook={() => setAddBookOpen(true)}
                 onJobsQueued={refreshStatus}
               />
@@ -143,6 +174,7 @@ export function App() {
                 onJobsUpdated={() => {
                   refreshStatus();
                   refreshMe();
+                  triggerRefresh();
                 }}
               />
             }

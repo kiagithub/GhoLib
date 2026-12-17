@@ -11,6 +11,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -22,6 +24,84 @@ from ..external_books.models import ExternalBook
 from .client import KindleBridgeClient, KindleBridgeError
 
 log = logger.create()
+_CALIBREDB_LOCK = threading.Lock()
+_TRANSIENT_CALIBRE_ERR_TOKENS = (
+    "munmap_chunk",
+    "double free",
+    "corrupted size",
+    "another calibre program",
+    "database is locked",
+)
+
+
+def _calibre_cli_env(config_dir: Path | None = None) -> dict[str, str]:
+    """Return a clean environment for Calibre CLI subprocesses.
+
+    Strips GhoLib's PYTHONPATH/PYTHONHOME so our venv/app modules never collide with
+    Calibre's bundled Python/C-extensions, and gives Calibre a writable config dir.
+    """
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    env.setdefault("MALLOC_ARENA_MAX", "2")
+    if config_dir is not None:
+        env["CALIBRE_CONFIG_DIR"] = str(config_dir)
+        env["HOME"] = str(config_dir)
+    elif env.get("CALIBRE_CONFIG_DIR"):
+        env["HOME"] = str(Path(env["CALIBRE_CONFIG_DIR"]).parent)
+    return env
+
+
+def _is_transient_calibredb_failure(proc: subprocess.CompletedProcess[str]) -> bool:
+    if proc.returncode == 0:
+        return False
+    if proc.returncode < 0 or proc.returncode in (134, 139):
+        return True
+    combined = f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
+    return any(tok in combined for tok in _TRANSIENT_CALIBRE_ERR_TOKENS)
+
+
+def run_calibredb(
+    cmd: list[str],
+    *,
+    timeout: int = 120,
+    retries: int = 1,
+) -> subprocess.CompletedProcess[str]:
+    """Run a ``calibredb`` command serialized under a process-wide lock with clean env & retry."""
+    last_proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(retries + 1):
+        with tempfile.TemporaryDirectory(prefix="gholib-calibre-cfg-") as cfg_dir:
+            env = _calibre_cli_env(Path(cfg_dir))
+            with _CALIBREDB_LOCK:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                    env=env,
+                )
+        last_proc = proc
+        if proc.returncode == 0:
+            return proc
+        # If `calibredb add` already committed and emitted the new book ID before a shutdown crash,
+        # do NOT retry (retrying would create a duplicate record).
+        if len(cmd) > 1 and cmd[1] == "add" and _parse_calibredb_added_id(f"{proc.stdout}\n{proc.stderr}") is not None:
+            return proc
+        if attempt < retries and _is_transient_calibredb_failure(proc):
+            log.warning(
+                "Transient calibredb failure (rc=%s, attempt %s/%s): %s — retrying...",
+                proc.returncode,
+                attempt + 1,
+                retries + 1,
+                (proc.stderr or proc.stdout or "").strip()[:200],
+            )
+            time.sleep(0.5 * (attempt + 1))
+            continue
+        return proc
+    assert last_proc is not None
+    return last_proc
 
 SEND_TARGET_FORMATS = ("azw3", "mobi", "pdf", "original")
 IMPORT_TARGET_FORMATS = ("original", "epub", "azw3", "mobi", "pdf")
@@ -130,7 +210,7 @@ def convert_ebook_file(
     out_path = dest_dir / f"{source_path.stem}.{fmt}"
     cmd = [binary, str(source_path), str(out_path)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=_calibre_cli_env())
     except subprocess.TimeoutExpired as exc:
         raise KindleServiceError(f"Format conversion to {fmt.upper()} timed out.") from exc
     except OSError as exc:
@@ -1028,6 +1108,7 @@ def import_kindle_book_to_library(
     calibredb_path: str | None = None,
     fetcher_path: str | None = None,
     fetch_metadata: bool = True,
+    on_book_added: Any = None,
 ) -> dict[str, Any]:
     """Download a book from the Kindle and import the file + full metadata + cover into Calibre.
 
@@ -1093,15 +1174,19 @@ def import_kindle_book_to_library(
                 add_cmd.extend(["--identifier", f"amazon:{asin}"])
 
             try:
-                add_proc = subprocess.run(add_cmd, capture_output=True, text=True, timeout=120, check=False)
+                add_proc = run_calibredb(add_cmd, timeout=120, retries=1)
             except (subprocess.TimeoutExpired, OSError) as exc:
                 raise KindleServiceError(f"Could not add book to Calibre library: {exc}") from exc
 
-            if add_proc.returncode != 0:
+            book_id = _parse_calibredb_added_id(add_proc.stdout + "\n" + add_proc.stderr)
+            if add_proc.returncode != 0 and book_id is None:
                 detail = (add_proc.stderr or add_proc.stdout or "").strip()
                 raise KindleServiceError(f"Calibre import failed: {detail[:300]}")
-
-            book_id = _parse_calibredb_added_id(add_proc.stdout + "\n" + add_proc.stderr)
+            if callable(on_book_added):
+                try:
+                    on_book_added(book_id)
+                except Exception:
+                    pass
 
             metadata_enriched = False
             has_cover = False
@@ -1124,13 +1209,7 @@ def import_kindle_book_to_library(
                     if cover_path is not None:
                         meta_cmd.extend(["--field", f"cover:{cover_path}"])
                     meta_cmd.append(f"--library-path={lib_dir}")
-                    meta_proc = subprocess.run(
-                        meta_cmd,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
-                    )
+                    meta_proc = run_calibredb(meta_cmd, timeout=60, retries=1)
                     if meta_proc.returncode == 0:
                         metadata_enriched = opf_path is not None
                         has_cover = cover_path is not None

@@ -84,11 +84,13 @@ function HomeShowCard({ show }: { show: TvShowItem }) {
 }
 
 export function HomePage({
+  refreshTick = 0,
   me,
   kindleConnected,
   onOpenAddBook,
   onOpenAddMovie,
 }: {
+  refreshTick?: number;
   me: MeResponse | null;
   kindleConnected: boolean;
   onOpenAddBook: () => void;
@@ -101,7 +103,7 @@ export function HomePage({
     apiGet<HomeData>("/api/v2/home")
       .then(setData)
       .finally(() => setLoading(false));
-  }, []);
+  }, [refreshTick]);
 
   const hasInProgress =
     (data?.in_progress_books?.length ?? 0) > 0 ||
