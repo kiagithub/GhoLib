@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   FileText,
+  GitMerge,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -71,6 +72,8 @@ export function LibraryToolsPage({ onUpdated }: { onUpdated?: () => void }) {
   const [dupLoading, setDupLoading] = useState(false);
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [mergingKey, setMergingKey] = useState<string | null>(null);
+  const [dupMsg, setDupMsg] = useState("");
 
   // Extract ISBN state
   const [isbnLoading, setIsbnLoading] = useState(false);
@@ -127,12 +130,47 @@ export function LibraryToolsPage({ onUpdated }: { onUpdated?: () => void }) {
     if (!window.confirm(`Delete "${book.title}" (${book.source}) from your library?`)) return;
     const key = `${book.source}-${book.id}`;
     setDeletingKey(key);
+    setDupMsg("");
     try {
       await apiDelete(`/api/v2/books/${book.source}/${book.id}`);
       await loadDuplicates();
       onUpdated?.();
     } finally {
       setDeletingKey(null);
+    }
+  };
+
+  const handleMergeDuplicateGroup = async (target: AuditBook, group: DuplicateGroup) => {
+    const otherCalibre = group.items.filter((it) => it.source === "calibre" && it.id !== target.id);
+    if (otherCalibre.length === 0) return;
+    const extraFmts = Array.from(
+      new Set(otherCalibre.flatMap((it) => it.formats || []).filter((f) => !(target.formats || []).includes(f)))
+    );
+    const fmtText = extraFmts.length > 0 ? ` (${extraFmts.join(", ")})` : "";
+    if (
+      !window.confirm(
+        `Keep "${target.title}" and merge formats${fmtText} from ${otherCalibre.length} other duplicate${
+          otherCalibre.length === 1 ? "" : "s"
+        }? The redundant duplicate record${otherCalibre.length === 1 ? "" : "s"} will be removed after copying formats.`
+      )
+    ) {
+      return;
+    }
+    const key = `calibre-${target.id}`;
+    setMergingKey(key);
+    setDupMsg("");
+    try {
+      const res = await apiPost<{ message: string }>("/api/v2/tools/duplicates/merge", {
+        target_id: target.id,
+        source_ids: otherCalibre.map((it) => it.id),
+      });
+      setDupMsg(res.message);
+      await loadDuplicates();
+      onUpdated?.();
+    } catch (err) {
+      setDupMsg(err instanceof Error ? err.message : "Could not merge duplicate books.");
+    } finally {
+      setMergingKey(null);
     }
   };
 
@@ -263,6 +301,12 @@ export function LibraryToolsPage({ onUpdated }: { onUpdated?: () => void }) {
             </button>
           </div>
 
+          {dupMsg && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-200">
+              {dupMsg}
+            </div>
+          )}
+
           {dupLoading ? (
             <div className="py-12 text-center text-xs text-slate-400">Scanning library for duplicate books...</div>
           ) : dupGroups.length === 0 ? (
@@ -293,6 +337,10 @@ export function LibraryToolsPage({ onUpdated }: { onUpdated?: () => void }) {
                   <div className="divide-y divide-slate-800/80">
                     {group.items.map((item) => {
                       const key = `${item.source}-${item.id}`;
+                      const otherCalibreCount =
+                        item.source === "calibre"
+                          ? group.items.filter((it) => it.source === "calibre" && it.id !== item.id).length
+                          : 0;
                       return (
                         <div key={key} className="px-4 py-3 flex items-center justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
@@ -326,19 +374,37 @@ export function LibraryToolsPage({ onUpdated }: { onUpdated?: () => void }) {
                               </div>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            disabled={deletingKey === key}
-                            onClick={() => handleDeleteDuplicate(item)}
-                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 text-xs shrink-0 disabled:opacity-50"
-                          >
-                            {deletingKey === key ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3.5 h-3.5" />
+                          <div className="inline-flex items-center gap-1.5 shrink-0">
+                            {otherCalibreCount > 0 && (
+                              <button
+                                type="button"
+                                disabled={mergingKey !== null || deletingKey !== null}
+                                onClick={() => handleMergeDuplicateGroup(item, group)}
+                                title="Keep this book and integrate formats from the other duplicate copies"
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-xs font-medium shrink-0 disabled:opacity-50"
+                              >
+                                {mergingKey === key ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <GitMerge className="w-3.5 h-3.5" />
+                                )}
+                                Keep & Merge
+                              </button>
                             )}
-                            Delete
-                          </button>
+                            <button
+                              type="button"
+                              disabled={deletingKey === key || mergingKey !== null}
+                              onClick={() => handleDeleteDuplicate(item)}
+                              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 text-xs shrink-0 disabled:opacity-50"
+                            >
+                              {deletingKey === key ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                              Delete
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

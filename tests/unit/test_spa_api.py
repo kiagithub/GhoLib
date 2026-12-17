@@ -684,6 +684,40 @@ def test_recommendations_episode_progress_and_encrypted_backup(monkeypatch):
         decrypt_backup_bytes(enc, "wrong-passphrase")
 
 
+@pytest.mark.unit
+def test_duplicate_detection_matches_article_and_novel_suffix_variants():
+    from cps.spa.service import canonical_work_title, find_duplicate_books, group_book_editions, work_group_key
+
+    assert canonical_work_title("The Assassini A Novel") == "assassini"
+    assert canonical_work_title("Assassini") == "assassini"
+    assert canonical_work_title("Assassini, The") == "assassini"
+    assert work_group_key("The Assassini A Novel", ["Thomas Gifford"]) == work_group_key("Assassini", ["Thomas Gifford"])
+    # Series entries must remain distinct
+    assert work_group_key("Dune", ["Frank Herbert"]) != work_group_key("Dune Messiah", ["Frank Herbert"])
+
+    records = [
+        {"id": 4, "source": "calibre", "title": "The Assassini A Novel", "authors": ["Thomas Gifford"], "formats": ["EPUB"], "isbn": "", "has_cover": True},
+        {"id": 31, "source": "calibre", "title": "Assassini", "authors": ["Thomas Gifford"], "formats": ["MOBI"], "isbn": "", "has_cover": True},
+        {"id": 10, "source": "calibre", "title": "Dune", "authors": ["Frank Herbert"], "formats": ["EPUB"], "isbn": "", "has_cover": True},
+        {"id": 11, "source": "calibre", "title": "Dune Messiah", "authors": ["Frank Herbert"], "formats": ["EPUB"], "isbn": "", "has_cover": True},
+    ]
+    groups = find_duplicate_books(records, mode="all")
+    assert len(groups) == 1
+    assert groups[0]["confidence"] == "high"
+    assert sorted(it["id"] for it in groups[0]["items"]) == [4, 31]
+
+    grouped = group_book_editions(
+        [
+            {"id": 4, "source": "calibre", "media_type": "ebook", "title": "The Assassini A Novel", "authors": ["Thomas Gifford"], "formats": ["EPUB"], "has_cover": True, "rating": None},
+            {"id": 31, "source": "calibre", "media_type": "ebook", "title": "Assassini", "authors": ["Thomas Gifford"], "formats": ["MOBI"], "has_cover": True, "rating": None},
+        ]
+    )
+    assert len(grouped) == 1
+    assert set(grouped[0]["formats"]) == {"EPUB", "MOBI"}
+    assert grouped[0]["edition_count"] == 2
+
+
+
 
 
 

@@ -186,7 +186,17 @@ export function App() {
           <Route path="shelves" element={<ShelvesPage />} />
           <Route path="shelves/:id" element={<ShelvesPage />} />
           <Route path="locations" element={<LocationsPage key={refreshTick} />} />
-          <Route path="tools" element={<LibraryToolsPage onUpdated={refreshMe} />} />
+          <Route
+            path="tools"
+            element={
+              <LibraryToolsPage
+                onUpdated={() => {
+                  refreshMe();
+                  triggerRefresh();
+                }}
+              />
+            }
+          />
           <Route path="wishlist" element={<WishlistPage onUpdated={refreshMe} />} />
           <Route path="settings" element={<SettingsPage onUpdated={refreshMe} />} />
           <Route path="*" element={<Navigate to="/" replace />} />

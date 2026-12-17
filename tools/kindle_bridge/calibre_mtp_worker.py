@@ -236,6 +236,37 @@ def _close_device(dev):
         pass
 
 
+def _extract_embedded_cover_bytes(file_path: str) -> bytes | None:
+    """Extract cover image bytes embedded inside an ebook file as a fallback when no cover_path was sent."""
+    ext = os.path.splitext(file_path)[1].lstrip(".").lower()
+    if not ext or not os.path.isfile(file_path):
+        return None
+    try:
+        from calibre.ebooks.metadata.meta import get_metadata
+
+        with open(file_path, "rb") as fh:
+            book_mi = get_metadata(fh, ext)
+        cover_data = getattr(book_mi, "cover_data", None)
+        if isinstance(cover_data, (list, tuple)) and len(cover_data) >= 2 and cover_data[1]:
+            return bytes(cover_data[1])
+    except Exception:
+        pass
+    return None
+
+
+def _build_kindle_thumbnail(raw_cover: bytes, dev) -> tuple[int, int, bytes]:
+    """Scale cover bytes to Calibre's expected ``(width, height, jpeg_bytes)`` Kindle thumbnail tuple."""
+    thumb_h = int(getattr(dev, "THUMBNAIL_HEIGHT", None) or 500)
+    thumb_w = int(getattr(dev, "THUMBNAIL_WIDTH", None) or round(thumb_h * 0.7))
+    try:
+        from calibre.utils.img import scale_image
+
+        w, h, jpeg_bytes = scale_image(raw_cover, width=thumb_w, height=thumb_h, compression_quality=80)
+        return int(w), int(h), bytes(jpeg_bytes)
+    except Exception:
+        return 0, 0, bytes(raw_cover)
+
+
 def _run_command(argv: list[str]) -> dict:
     if not argv:
         return {"ok": False, "error": "Missing command"}
@@ -290,10 +321,19 @@ def _run_command(argv: list[str]) -> dict:
             mi = Metadata(title, authors)
             if payload.get("uuid"):
                 mi.uuid = str(payload["uuid"])
+            raw_cover = None
             cover_path = payload.get("cover_path")
             if cover_path and os.path.isfile(cover_path):
                 with open(cover_path, "rb") as cf:
-                    mi.cover_data = ("jpg", cf.read())
+                    raw_cover = cf.read()
+                mi.cover = cover_path
+            if not raw_cover:
+                raw_cover = _extract_embedded_cover_bytes(file_path)
+            if raw_cover:
+                mi.cover_data = ("jpg", raw_cover)
+                # Calibre's KINDLE2 & MTP_DEVICE upload_kindle_thumbnail() read mi.thumbnail
+                # (a 3-tuple of (width, height, jpeg_bytes)) to write system/thumbnails/ & amazon-cover-bug/.
+                mi.thumbnail = _build_kindle_thumbnail(raw_cover, dev)
 
             booklist = dev.books(oncard=None)
             paths = dev.upload_books([file_path], [filename], on_card=None, metadata=[mi])
@@ -302,11 +342,17 @@ def _run_command(argv: list[str]) -> dict:
                 dev.sync_booklists([booklist, None, None])
             except Exception:
                 pass
+            if hasattr(dev, "sync_cover_thumbnails"):
+                try:
+                    dev.sync_cover_thumbnails()
+                except Exception:
+                    pass
             return {
                 "ok": True,
                 "connected": True,
                 "device": summary,
                 "uploaded": [str(p) for p in (paths or [])],
+                "cover_uploaded": bool(raw_cover),
             }
 
         if cmd == "download":

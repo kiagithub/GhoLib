@@ -143,6 +143,50 @@ def _rating_map() -> dict[tuple[str, int], dict[str, Any]]:
     return out
 
 
+def _calibre_cover_version(book: Any) -> str:
+    """Return a short mtime-based version token for a Calibre book's cover.jpg for cache-busting."""
+    try:
+        book_path = getattr(book, "path", None)
+        root = config.get_book_path()
+        if book_path and root:
+            cover = Path(root) / book_path / "cover.jpg"
+            if cover.is_file():
+                st = cover.stat()
+                return f"{st.st_mtime_ns:x}"
+    except Exception:
+        pass
+    return ""
+
+
+def _calibre_thumb_url(book: Any) -> str | None:
+    if not getattr(book, "has_cover", False):
+        return None
+    base = url_for("spa.serve_thumb", kind="calibre", item_id=book.id)
+    v = _calibre_cover_version(book)
+    return f"{base}?v={v}" if v else base
+
+
+def _calibre_cover_url(book: Any) -> str | None:
+    if not getattr(book, "has_cover", False):
+        return None
+    base = url_for("spa.serve_calibre_cover", book_id=book.id)
+    v = _calibre_cover_version(book)
+    return f"{base}?v={v}" if v else base
+
+
+def _invalidate_legacy_cover_thumbnails(book_id: int) -> None:
+    """Remove stale legacy Calibre-Web thumbnail rows so /cover/<id>/lg stays in sync with cover.jpg."""
+    try:
+        if hasattr(ub, "Thumbnail"):
+            ub.session.query(ub.Thumbnail).filter(ub.Thumbnail.entity_id == int(book_id)).delete()
+            ub.session.commit()
+    except Exception:
+        try:
+            ub.session.rollback()
+        except Exception:
+            pass
+
+
 def _serialize_calibre_card(
     book: Any,
     *,
@@ -176,7 +220,7 @@ def _serialize_calibre_card(
         "rating_source": rating_source,
         "page_count": pages,
         "has_cover": bool(getattr(book, "has_cover", False)),
-        "cover_url": url_for("spa.serve_thumb", kind="calibre", item_id=book.id) if book.has_cover else None,
+        "cover_url": _calibre_thumb_url(book),
         "on_kindle": on_kindle,
         "status": st["status"] if st else "unread",
         "progress_pct": st["progress_pct"] if st else 0,
@@ -451,13 +495,46 @@ def api_home():
     grouped_movies = group_movie_editions([_serialize_movie_card(m, statuses=statuses) for m in movies_recent])[:12]
     serialized_shows = [_serialize_tv_show(s) for s in shows_recent]
 
-    in_progress_books = [b for b in books if b.get("status") == "reading"][:8]
-    in_progress_movies = [
-        _serialize_movie_card(m, statuses=statuses)
-        for m in movies_recent
-        if statuses.get(("movie", int(m.id)), {}).get("status") == "watching"
-    ][:8]
-    in_progress_shows = [s for s in serialized_shows if s.get("status") == "watching"][:8]
+    # Query ALL currently-reading / currently-watching items directly so older books/movies/shows
+    # outside the most recent 18 additions still appear on the Home page.
+    reading_calibre_ids = [
+        item_id for (kind, item_id), st in statuses.items() if kind == "calibre" and st.get("status") == "reading"
+    ]
+    reading_personal_ids = [
+        item_id for (kind, item_id), st in statuses.items() if kind == "personal" and st.get("status") == "reading"
+    ]
+    watching_movie_ids = [
+        item_id for (kind, item_id), st in statuses.items() if kind == "movie" and st.get("status") == "watching"
+    ]
+
+    in_progress_books: list[dict[str, Any]] = []
+    if reading_calibre_ids:
+        reading_calibre = (
+            calibre_db.session.query(db.Books)
+            .options(joinedload(db.Books.authors), joinedload(db.Books.data), joinedload(db.Books.ratings))
+            .filter(db.Books.id.in_(reading_calibre_ids))
+            .all()
+        )
+        in_progress_books.extend(_serialize_calibre_card(b, statuses=statuses) for b in reading_calibre)
+    if reading_personal_ids:
+        reading_personal = ub.session.query(ExternalBook).filter(ExternalBook.id.in_(reading_personal_ids)).all()
+        in_progress_books.extend(_serialize_personal_card(b, statuses=statuses) for b in reading_personal)
+    in_progress_books.sort(key=lambda item: (item.get("progress_pct") or 0, item.get("added_at") or ""), reverse=True)
+    in_progress_books = in_progress_books[:8]
+
+    in_progress_movies: list[dict[str, Any]] = []
+    if watching_movie_ids:
+        watching_movies = ub.session.query(Movie).filter(Movie.id.in_(watching_movie_ids)).all()
+        in_progress_movies = [_serialize_movie_card(m, statuses=statuses) for m in watching_movies][:8]
+
+    watching_shows = (
+        ub.session.query(TvShow)
+        .filter(TvShow.status == "watching")
+        .order_by(TvShow.created_at.desc())
+        .limit(8)
+        .all()
+    )
+    in_progress_shows = [_serialize_tv_show(s) for s in watching_shows]
 
     return jsonify(
         {
@@ -648,7 +725,7 @@ def api_calibre_book_detail(book_id: int):
             "page_count": _page_count_map().get(("calibre", int(book.id))),
             "identifiers": [{"type": i.type, "val": i.val} for i in (book.identifiers or [])],
             "formats": formats,
-            "cover_url": f"/cover/{book.id}/lg" if book.has_cover else None,
+            "cover_url": _calibre_cover_url(book),
             "edit_url": f"/admin/book/{book.id}",
             "status": st.status if st else "unread",
             "progress_pct": st.progress_pct if st else 0,
@@ -834,7 +911,8 @@ def api_calibre_book_refresh_metadata(book_id: int):
     candidate = payload.get("candidate") if isinstance(payload.get("candidate"), dict) else None
     try:
         result = refresh_calibre_book_metadata(book, candidate=candidate)
-        calibre_db.session.expire_all()
+        _invalidate_legacy_cover_thumbnails(book_id)
+        _refresh_calibre_session()
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     return jsonify({"ok": True, **result})
@@ -2103,6 +2181,23 @@ def _resolve_app_artwork_path_threadsafe(table: str, col: str, subdir: str, item
     return None
 
 
+@spa.route("/api/v2/cover/calibre/<int:book_id>", methods=["GET"])
+@user_login_required
+def serve_calibre_cover(book_id: int):
+    """Serve the live full-resolution cover.jpg directly from the Calibre library (never stale legacy cache)."""
+    source = _resolve_calibre_cover_path_threadsafe(book_id)
+    if not source or not source.is_file():
+        abort(404)
+    try:
+        raw = source.read_bytes()
+    except OSError:
+        abort(404)
+    mime = "image/png" if raw.startswith(b"\x89PNG") else ("image/webp" if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else "image/jpeg")
+    resp = Response(raw, mimetype=mime)
+    resp.headers["Cache-Control"] = "private, max-age=3600"
+    return resp
+
+
 @spa.route("/api/v2/thumb/<kind>/<int:item_id>", methods=["GET"])
 @user_login_required
 def serve_thumb(kind: str, item_id: int):
@@ -3313,7 +3408,7 @@ def _collect_library_audit_records() -> list[dict[str, Any]]:
                 "isbn": isbn,
                 "description": (b.comments[0].text if b.comments else "") or "",
                 "has_cover": bool(b.has_cover),
-                "cover_url": url_for("spa.serve_thumb", kind="calibre", item_id=b.id) if b.has_cover else None,
+                "cover_url": _calibre_thumb_url(b),
                 "page_count": page_counts.get(("calibre", int(b.id))),
                 "rating": rating,
                 "file_ok": file_ok,
@@ -3352,12 +3447,155 @@ def _collect_library_audit_records() -> list[dict[str, Any]]:
 @spa.route("/api/v2/tools/duplicates", methods=["GET"])
 @user_login_required
 def api_tools_duplicates():
+    _refresh_calibre_session()
     mode = (request.args.get("mode") or "all").strip().lower()
     if mode not in ("all", "isbn", "title"):
         mode = "all"
     records = _collect_library_audit_records()
     groups = find_duplicate_books(records, mode=mode)
     return jsonify({"groups": groups, "total_groups": len(groups), "total_books": len(records)})
+
+
+@spa.route("/api/v2/tools/duplicates/merge", methods=["POST"])
+@user_login_required
+def api_tools_duplicates_merge():
+    """Merge ebook formats (e.g. MOBI + EPUB) from duplicate Calibre book records into one kept book."""
+    if not (
+        (current_user.role_edit() or current_user.role_admin())
+        and (current_user.role_delete_books() or current_user.role_admin())
+    ):
+        abort(403)
+
+    from ..kindle_usb.service import resolve_calibre_binary, run_calibredb
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        target_id = int(payload.get("target_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "target_id is required."}), 400
+
+    raw_sources = payload.get("source_ids")
+    if not isinstance(raw_sources, list) or not raw_sources:
+        return jsonify({"ok": False, "error": "source_ids list is required."}), 400
+    source_ids: list[int] = []
+    for raw_sid in raw_sources:
+        try:
+            sid = int(raw_sid)
+        except (TypeError, ValueError):
+            continue
+        if sid != target_id and sid not in source_ids:
+            source_ids.append(sid)
+    if not source_ids:
+        return jsonify({"ok": False, "error": "Select at least one other book to merge."}), 400
+
+    calibredb_bin = resolve_calibre_binary("calibredb")
+    lib_dir = Path(config.get_book_path()) if config.get_book_path() else None
+    if not calibredb_bin or not lib_dir or not lib_dir.is_dir():
+        return jsonify({"ok": False, "error": "Calibre library or calibredb CLI is not available."}), 500
+
+    _refresh_calibre_session()
+    target_book = (
+        calibre_db.session.query(db.Books)
+        .options(joinedload(db.Books.data))
+        .filter(db.Books.id == target_id)
+        .first()
+    )
+    if target_book is None:
+        return jsonify({"ok": False, "error": f"Target book #{target_id} not found."}), 404
+
+    existing_formats = {str(d.format).lower() for d in (target_book.data or []) if getattr(d, "format", None)}
+    target_has_cover = bool(target_book.has_cover and target_book.path and (lib_dir / target_book.path / "cover.jpg").is_file())
+    added_formats: list[str] = []
+    merged_ids: list[int] = []
+
+    for sid in source_ids:
+        src_book = (
+            calibre_db.session.query(db.Books)
+            .options(joinedload(db.Books.data))
+            .filter(db.Books.id == sid)
+            .first()
+        )
+        if src_book is None:
+            continue
+
+        # 1. Copy any ebook formats that the target book doesn't already have
+        for d in (src_book.data or []):
+            fmt = str(getattr(d, "format", "") or "").lower()
+            name = str(getattr(d, "name", "") or "")
+            if not fmt or not name or fmt in existing_formats:
+                continue
+            src_file = lib_dir / src_book.path / f"{name}.{fmt}"
+            if not src_file.is_file():
+                continue
+            proc = run_calibredb(
+                [calibredb_bin, "add_format", "--dont-replace", str(target_id), str(src_file), f"--library-path={lib_dir}"],
+                timeout=120,
+                retries=1,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "Failed to copy format").strip()
+                return jsonify({"ok": False, "error": f"Could not merge {fmt.upper()} into target book: {detail[:240]}"}), 500
+            existing_formats.add(fmt)
+            added_formats.append(fmt.upper())
+
+        # 2. Copy cover if target is missing one and source has cover.jpg
+        if not target_has_cover and src_book.path:
+            src_cover = lib_dir / src_book.path / "cover.jpg"
+            if src_cover.is_file():
+                cov_proc = run_calibredb(
+                    [calibredb_bin, "set_metadata", str(target_id), "--field", f"cover:{src_cover}", f"--library-path={lib_dir}"],
+                    timeout=60,
+                    retries=1,
+                )
+                if cov_proc.returncode == 0:
+                    target_has_cover = True
+                    _invalidate_legacy_cover_thumbnails(target_id)
+
+        # 3. Remove the now-merged duplicate Calibre record
+        rm_proc = run_calibredb(
+            [calibredb_bin, "remove", str(sid), f"--library-path={lib_dir}"],
+            timeout=120,
+            retries=1,
+        )
+        if rm_proc.returncode != 0:
+            detail = (rm_proc.stderr or rm_proc.stdout or "Failed to remove merged duplicate").strip()
+            return jsonify({"ok": False, "error": f"Formats merged, but could not remove duplicate #{sid}: {detail[:240]}"}), 500
+
+        # 4. Re-point companion app.db records (shelves, highlights) to target_id and clean up orphaned metadata rows
+        try:
+            existing_shelves = {
+                int(r.shelf)
+                for r in ub.session.query(ub.BookShelf).filter(ub.BookShelf.book_id == target_id).all()
+            }
+            for bs in ub.session.query(ub.BookShelf).filter(ub.BookShelf.book_id == sid).all():
+                if int(bs.shelf) not in existing_shelves:
+                    bs.book_id = target_id
+                    existing_shelves.add(int(bs.shelf))
+                else:
+                    ub.session.delete(bs)
+            ub.session.query(BookHighlight).filter(BookHighlight.calibre_book_id == sid).update(
+                {"calibre_book_id": target_id}
+            )
+            ub.session.query(MediaStatus).filter_by(media_kind="calibre", item_id=sid).delete()
+            ub.session.query(BookPageCount).filter_by(media_kind="calibre", item_id=sid).delete()
+            ub.session.query(BookRating).filter_by(media_kind="calibre", item_id=sid).delete()
+            ub.session.commit()
+        except Exception:
+            ub.session.rollback()
+        _invalidate_legacy_cover_thumbnails(sid)
+        merged_ids.append(sid)
+
+    _refresh_calibre_session()
+    fmt_note = f" ({', '.join(added_formats)} added)" if added_formats else ""
+    return jsonify(
+        {
+            "ok": True,
+            "target_id": target_id,
+            "merged_ids": merged_ids,
+            "added_formats": added_formats,
+            "message": f"Merged {len(merged_ids)} duplicate{'s' if len(merged_ids) != 1 else ''} into '{target_book.title}'{fmt_note}.",
+        }
+    )
 
 
 @spa.route("/api/v2/tools/extract-isbn", methods=["GET"])

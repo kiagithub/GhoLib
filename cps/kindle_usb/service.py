@@ -199,6 +199,9 @@ def convert_ebook_file(
     dest_dir: Path,
     converter_path: str | None = None,
     timeout: int = 180,
+    cover_path: Path | None = None,
+    title: str | None = None,
+    authors: list[str] | None = None,
 ) -> Path:
     """Convert ``source_path`` to ``target_format`` inside ``dest_dir`` using ``ebook-convert``."""
     fmt = target_format.lower().lstrip(".")
@@ -209,6 +212,13 @@ def convert_ebook_file(
         )
     out_path = dest_dir / f"{source_path.stem}.{fmt}"
     cmd = [binary, str(source_path), str(out_path)]
+    if cover_path is not None and cover_path.is_file():
+        cmd.extend(["--cover", str(cover_path)])
+    if title:
+        cmd.extend(["--title", str(title)])
+    clean_authors = [str(a).strip() for a in (authors or []) if str(a).strip()]
+    if clean_authors:
+        cmd.extend(["--authors", " & ".join(clean_authors)])
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=_calibre_cli_env())
     except subprocess.TimeoutExpired as exc:
@@ -455,25 +465,51 @@ def send_calibre_book_to_kindle(
     source_path, source_fmt = _select_book_file(book, fmt, root)
     authors = _calibre_author_names(book)
 
-    cover_bytes = None
-    if getattr(book, "has_cover", False):
-        cover_file = root / book.path / "cover.jpg"
-        if cover_file.is_file():
-            cover_bytes = cover_file.read_bytes()
+    cover_file = root / book.path / "cover.jpg"
+    has_cover_file = cover_file.is_file()
+    cover_bytes = cover_file.read_bytes() if has_cover_file else None
 
     converted = False
     with tempfile.TemporaryDirectory(prefix="kindle-send-") as tmpdir:
+        tmp_path = Path(tmpdir)
         send_path = source_path
         final_fmt = source_fmt
         if fmt != "original" and source_fmt != fmt:
             send_path = convert_ebook_file(
                 source_path,
                 fmt,
-                Path(tmpdir),
+                tmp_path,
                 converter_path=converter_path,
+                cover_path=cover_file if has_cover_file else None,
+                title=book.title,
+                authors=authors,
             )
             final_fmt = fmt
             converted = True
+        elif has_cover_file and final_fmt in ("azw3", "mobi", "epub"):
+            # Embed library cover into a temp copy so existing AZW3/MOBI files carry the latest cover
+            ebook_meta_bin = resolve_calibre_binary("ebook-meta")
+            if ebook_meta_bin:
+                staged_copy = tmp_path / source_path.name
+                shutil.copy2(source_path, staged_copy)
+                meta_cmd = [ebook_meta_bin, str(staged_copy), "--cover", str(cover_file)]
+                if book.title:
+                    meta_cmd.extend(["--title", str(book.title)])
+                if authors:
+                    meta_cmd.extend(["--authors", " & ".join(authors)])
+                try:
+                    meta_proc = subprocess.run(
+                        meta_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                        env=_calibre_cli_env(),
+                    )
+                    if meta_proc.returncode == 0 and staged_copy.is_file():
+                        send_path = staged_copy
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
 
         filename = f"{_safe_stem(book.title, authors)}.{final_fmt}"
         data = send_path.read_bytes()

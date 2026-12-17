@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re as _top_re
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -27,9 +28,38 @@ from ..kindle_usb.service import (
 log = logger.create()
 
 
+_TRAILING_ARTICLE_RE = _top_re.compile(r",\s*(?:the|a|an)\s*$", _top_re.IGNORECASE)
+_TRAILING_QUALIFIER_RE = _top_re.compile(
+    r"\s+(?:a\s+novel|a\s+thriller|a\s+memoir|a\s+biography|a\s+mystery|a\s+story|"
+    r"complete\s+edition|unabridged\s+edition|illustrated\s+edition|revised\s+edition|"
+    r"special\s+edition|anniversary\s+edition|unabridged)\s*$",
+    _top_re.IGNORECASE,
+)
+_LEADING_ARTICLE_RE = _top_re.compile(r"^(?:the|a|an)\s+", _top_re.IGNORECASE)
+
+
+def canonical_work_title(title: str) -> str:
+    """Normalize a book title for edition grouping & duplicate matching.
+
+    Strips subtitles, trailing edition/genre qualifiers (e.g. 'A Novel'),
+    and leading/inverted English articles ('The Assassini A Novel' -> 'assassini').
+    """
+    raw = _TRAILING_ARTICLE_RE.sub("", (title or "").strip())
+    core = normalize_key(search_core_title(raw))
+    if not core:
+        return ""
+    stripped = _TRAILING_QUALIFIER_RE.sub("", core).strip()
+    if len(stripped) >= 2:
+        core = stripped
+    no_article = _LEADING_ARTICLE_RE.sub("", core).strip()
+    if len(no_article) >= 2:
+        core = no_article
+    return core
+
+
 def work_group_key(title: str, authors: list[str] | None = None) -> str:
     """Compute a stable normalized work key for grouping owned editions of the same book."""
-    core = normalize_key(search_core_title(title or ""))
+    core = canonical_work_title(title or "")
     first_author = ""
     if authors:
         parts = normalize_key(authors[0]).split()
@@ -739,7 +769,7 @@ def find_duplicate_books(records: list[dict[str, Any]], *, mode: str = "all") ->
         # 3. Fuzzy title matches (same first author or very high title similarity >= 0.88)
         norm_entries = []
         for rec in records:
-            t_norm = _re.sub(r"^(the|a|an)\s+", "", normalize_key(search_core_title(str(rec.get("title") or ""))))
+            t_norm = canonical_work_title(str(rec.get("title") or ""))
             a_norm = normalize_key((rec.get("authors") or [""])[0]) if rec.get("authors") else ""
             if len(t_norm) >= 5:
                 norm_entries.append((rec, t_norm, a_norm))

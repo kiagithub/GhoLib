@@ -5,6 +5,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  GitMerge,
   Layers,
   Library,
   ListFilter,
@@ -87,6 +88,7 @@ export function BookDetailPage({
   const [sendFmt, setSendFmt] = useState("azw3");
   const [statusMsg, setStatusMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [merging, setMerging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -569,6 +571,48 @@ export function BookDetailPage({
                   {ed.location ? ` · ${ed.location}` : ""}
                 </Link>
               ))}
+              {book.source === "calibre" &&
+                book.other_editions.some((ed) => ed.source === "calibre") &&
+                (me?.user.can_edit || me?.user.is_admin) &&
+                (me?.user.can_delete || me?.user.is_admin) && (
+                  <button
+                    type="button"
+                    disabled={merging}
+                    onClick={async () => {
+                      const calibreOthers = (book.other_editions || []).filter((ed) => ed.source === "calibre");
+                      const fmts = calibreOthers.flatMap((ed) => ed.formats).join(", ");
+                      if (
+                        !window.confirm(
+                          `Integrate ${fmts || "formats"} from ${calibreOthers.length} other edition${
+                            calibreOthers.length === 1 ? "" : "s"
+                          } into "${book.title}" and remove the duplicate record${
+                            calibreOthers.length === 1 ? "" : "s"
+                          }?`
+                        )
+                      ) {
+                        return;
+                      }
+                      setMerging(true);
+                      try {
+                        const res = await apiPost<{ message: string }>("/api/v2/tools/duplicates/merge", {
+                          target_id: book.id,
+                          source_ids: calibreOthers.map((ed) => ed.id),
+                        });
+                        setStatusMsg(res.message);
+                        load();
+                        onUpdated();
+                      } catch (err) {
+                        setStatusMsg(err instanceof Error ? err.message : "Could not merge editions.");
+                      } finally {
+                        setMerging(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-medium leading-none disabled:opacity-50"
+                  >
+                    {merging ? <Loader2 className="w-3 h-3 animate-spin" /> : <GitMerge className="w-3 h-3" />}
+                    Merge Formats Here
+                  </button>
+                )}
             </div>
           )}
 

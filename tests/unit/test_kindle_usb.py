@@ -200,7 +200,19 @@ def test_send_and_import_with_conversion(live_bridge, tmp_path, monkeypatch):
         data=[SimpleNamespace(format="EPUB", name="Dune - Frank Herbert")],
     )
 
-    def fake_convert(source_path, target_format, dest_dir, converter_path=None, timeout=180):
+    seen_convert_kwargs = {}
+
+    def fake_convert(
+        source_path,
+        target_format,
+        dest_dir,
+        converter_path=None,
+        timeout=180,
+        cover_path=None,
+        title=None,
+        authors=None,
+    ):
+        seen_convert_kwargs.update({"cover_path": cover_path, "title": title, "authors": authors})
         out = Path(dest_dir) / f"{source_path.stem}.{target_format}"
         out.write_bytes(f"CONVERTED:{target_format}:".encode() + source_path.read_bytes())
         return out
@@ -211,6 +223,9 @@ def test_send_and_import_with_conversion(live_bridge, tmp_path, monkeypatch):
     assert sent["converted"] is True
     assert sent["format"] == "AZW3"
     assert sent["filename"].endswith(".azw3")
+    assert seen_convert_kwargs["cover_path"] == book_dir / "cover.jpg"
+    assert seen_convert_kwargs["title"] == "Dune"
+    assert seen_convert_kwargs["authors"] == ["Frank Herbert"]
 
     # Verify it landed on the mock Kindle
     listed = client.list_books()
@@ -575,5 +590,48 @@ def test_run_calibredb_serializes_strips_pythonpath_and_retries_transient_crash(
     proc2 = kindle_service.run_calibredb(["/usr/bin/calibredb", "add", "/tmp/b.kfx"], retries=1)
     assert len(calls) == 1
     assert kindle_service._parse_calibredb_added_id(proc2.stdout + "\n" + proc2.stderr) == 99
+
+
+@pytest.mark.unit
+def test_convert_ebook_file_embeds_cover_and_worker_builds_thumbnail(tmp_path, monkeypatch):
+    import subprocess
+    from cps.kindle_usb.service import convert_ebook_file
+    from tools.kindle_bridge.calibre_mtp_worker import _build_kindle_thumbnail
+
+    src = tmp_path / "book.epub"
+    src.write_bytes(b"EPUB")
+    cov = tmp_path / "cover.jpg"
+    cov.write_bytes(b"\xff\xd8\xffJPEG")
+    fake_conv = tmp_path / "ebook-convert"
+    fake_conv.write_text("#!/bin/sh\n")
+
+    captured = []
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, check=False, env=None):
+        captured.append(cmd)
+        Path(cmd[2]).write_bytes(b"AZW3-WITH-COVER")
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = convert_ebook_file(
+        src,
+        "azw3",
+        tmp_path,
+        converter_path=str(fake_conv),
+        cover_path=cov,
+        title="The Prince",
+        authors=["Niccolo Machiavelli"],
+    )
+    assert out.is_file()
+    cmd = captured[0]
+    assert "--cover" in cmd and str(cov) in cmd
+    assert "--title" in cmd and "The Prince" in cmd
+    assert "--authors" in cmd and "Niccolo Machiavelli" in cmd
+
+    # Fallback thumbnail tuple preserves cover bytes even outside Calibre's Python runtime
+    w, h, data = _build_kindle_thumbnail(b"\xff\xd8\xffJPEG", SimpleNamespace(THUMBNAIL_HEIGHT=500))
+    assert isinstance(w, int) and isinstance(h, int)
+    assert data == b"\xff\xd8\xffJPEG"
+
 
 
