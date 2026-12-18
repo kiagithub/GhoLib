@@ -502,6 +502,156 @@ def _worddumb_cli_env() -> dict[str, str]:
     return env
 
 
+_WW_PHRASE_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "of", "to", "in", "on", "upon", "up", "out", "off", "by", "for",
+        "with", "from", "into", "at", "as", "over", "under", "than", "about", "after",
+        "before", "down", "back", "away", "through", "one", "ones", "one's", "someone",
+        "something", "yourself", "myself", "himself", "herself", "be", "have", "get",
+        "make", "take", "give", "put", "set", "go", "come", "do",
+    }
+)
+# Zipf frequency thresholds (English log10 occurrences per billion words) -> Kindle difficulty 1..5
+# Lower difficulty = harder/rarer word (shown even at "Fewer hints" on Paperwhite).
+WORD_WISE_DEFAULT_MAX_ZIPF = 3.55
+WORD_WISE_ZIPF_TIERS = (
+    (2.25, 1),  # Rarest literary words (plagiaristic, supercilious, meretricious, garrulous, epigram)
+    (2.75, 2),  # Advanced literary words (feigned, levity, fractious, turgid, vacuous, abortive)
+    (3.05, 3),  # Uncommon words (incredulous, preoccupation, communicative, incessant)
+    (3.30, 4),  # Moderate words (contiguous, unmistakable, dignified)
+    (3.55, 5),  # Borderline words (intricate, temperament, hesitant)
+)
+
+
+def _lemma_effective_zipf(lemma: str, zipf_fn: Any) -> float:
+    """Compute an effective English Zipf frequency for a single word or multi-word idiom."""
+    raw = (lemma or "").strip()
+    if not raw:
+        return 7.0
+    if " " not in raw and "/" not in raw:
+        return float(zipf_fn(raw, "en"))
+    # For multi-word phrases/phrasal verbs (e.g. 'more than', 'open up', 'abide by'),
+    # score by the rarest content word so trivial phrases ('turn over', 'more than') are pruned.
+    tokens = re.findall(r"[A-Za-z][A-Za-z'\-]*", raw)
+    if not tokens:
+        return 7.0
+    content = [t for t in tokens if t.lower() not in _WW_PHRASE_STOPWORDS]
+    targets = content or tokens
+    return min(float(zipf_fn(t, "en")) for t in targets)
+
+
+def score_word_wise_lemma(lemma: str, *, max_zipf: float = WORD_WISE_DEFAULT_MAX_ZIPF, zipf_fn: Any = None) -> int | None:
+    """Map a Word Wise lemma to Kindle difficulty ``1..5``, or ``None`` to prune common everyday words."""
+    if zipf_fn is None:
+        try:
+            from wordfreq import zipf_frequency as zipf_fn
+        except ImportError:
+            return None
+    z = _lemma_effective_zipf(lemma, zipf_fn)
+    if z > max_zipf:
+        return None
+    for upper, diff in WORD_WISE_ZIPF_TIERS:
+        if z < upper:
+            return diff
+    return 5
+
+
+def _resolve_worddumb_kindle_db(explicit_path: Path | None = None) -> Path | None:
+    if explicit_path and explicit_path.is_file():
+        return explicit_path
+    cfg_dir = Path(os.environ.get("CALIBRE_CONFIG_DIR") or "/config/.config/calibre")
+    candidates = [
+        cfg_dir / "plugins" / "worddumb-lemmas",
+        Path("data/config/.config/calibre/plugins/worddumb-lemmas"),
+    ]
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        matches = sorted(folder.glob("kindle_en_en_v*.db"), reverse=True)
+        if matches:
+            return matches[0]
+    return None
+
+
+def optimize_word_wise_kll(
+    kll_path: Path,
+    *,
+    kindle_db_path: Path | None = None,
+    max_zipf: float = WORD_WISE_DEFAULT_MAX_ZIPF,
+    zipf_fn: Any = None,
+) -> dict[str, Any]:
+    """Recalibrate a WordDumb ``LanguageLayer.*.kll`` using modern English word frequency.
+
+    - Prunes overly common everyday words (Zipf > ``max_zipf``, e.g. 'abnormal', 'hostile', 'obvious')
+      so they don't clutter pages or crowd out harder words in the same sentence.
+    - Promotes genuinely rare/literary words ('feigned', 'levity', 'supercilious', 'incredulous')
+      into Kindle difficulty tiers 1-2 so they appear reliably even at lower hint slider levels.
+    """
+    import sqlite3
+
+    if not kll_path or not kll_path.is_file():
+        return {"optimized": False, "reason": "kll_not_found"}
+
+    if zipf_fn is None:
+        try:
+            from wordfreq import zipf_frequency as zipf_fn
+        except ImportError:
+            return {"optimized": False, "reason": "wordfreq_not_installed"}
+
+    kdb_path = _resolve_worddumb_kindle_db(kindle_db_path)
+    if kdb_path is None:
+        return {"optimized": False, "reason": "kindle_db_not_found"}
+
+    kdb = sqlite3.connect(f"file:{kdb_path}?mode=ro", uri=True)
+    try:
+        sense_to_lemma: dict[int, str] = {
+            int(sid): str(lem or "")
+            for sid, lem in kdb.execute("SELECT id, lemma FROM senses").fetchall()
+        }
+    finally:
+        kdb.close()
+
+    ll = sqlite3.connect(str(kll_path))
+    try:
+        rows = ll.execute("SELECT start, sense_id, difficulty FROM glosses").fetchall()
+        total_before = len(rows)
+        to_delete: list[tuple[int]] = []
+        to_update: list[tuple[int, int]] = []
+        by_diff: dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+
+        for start, sense_id, old_diff in rows:
+            lemma = sense_to_lemma.get(int(sense_id), "")
+            if not lemma:
+                by_diff[int(old_diff)] = by_diff.get(int(old_diff), 0) + 1
+                continue
+            new_diff = score_word_wise_lemma(lemma, max_zipf=max_zipf, zipf_fn=zipf_fn)
+            if new_diff is None:
+                to_delete.append((int(start),))
+            else:
+                if int(new_diff) != int(old_diff):
+                    to_update.append((int(new_diff), int(start)))
+                by_diff[int(new_diff)] = by_diff.get(int(new_diff), 0) + 1
+
+        with ll:
+            if to_delete:
+                ll.executemany("DELETE FROM glosses WHERE start = ?", to_delete)
+            if to_update:
+                ll.executemany("UPDATE glosses SET difficulty = ? WHERE start = ?", to_update)
+        ll.execute("VACUUM")
+    finally:
+        ll.close()
+
+    kept = total_before - len(to_delete)
+    return {
+        "optimized": True,
+        "total_before": total_before,
+        "kept": kept,
+        "pruned": len(to_delete),
+        "recalibrated": len(to_update),
+        "by_difficulty": by_diff,
+    }
+
+
 def generate_worddumb_for_book(
     book: Any,
     *,
@@ -606,6 +756,14 @@ def generate_worddumb_for_book(
             f"WordDumb finished without generating sidecar files. {detail[:240]}".strip()
         )
 
+    ww_optimization: dict[str, Any] | None = None
+    for sc in sidecars:
+        if sc.name.lower().endswith(".kll"):
+            try:
+                ww_optimization = optimize_word_wise_kll(sc)
+            except Exception as exc:
+                log.warning("Word Wise optimization skipped for %s: %s", sc.name, exc)
+
     return {
         "book_id": int(book.id),
         "title": book.title,
@@ -614,6 +772,7 @@ def generate_worddumb_for_book(
         "has_word_wise": has_ww,
         "has_x_ray": has_xray,
         "sidecars": names,
+        "word_wise_optimization": ww_optimization,
     }
 
 

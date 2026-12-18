@@ -690,5 +690,81 @@ def test_worddumb_sidecar_generation_and_kindle_sdr_upload(live_bridge, tmp_path
     assert (sdr_dir / "XRAY.entities.B00TEST123.asc").read_bytes() == b"XRAY-DATA"
 
 
+@pytest.mark.unit
+def test_optimize_word_wise_kll_prunes_common_words_and_promotes_literary_words(tmp_path):
+    import sqlite3
+    from cps.kindle_usb.service import optimize_word_wise_kll, score_word_wise_lemma
+
+    # Fake Zipf map matching real wordfreq scores
+    zipf_scores = {
+        "abnormal": 3.71,
+        "hostile": 4.07,
+        "more": 6.5,
+        "than": 6.2,
+        "feign": 2.58,
+        "levity": 2.60,
+        "supercilious": 1.94,
+        "incredulous": 2.81,
+        "contiguous": 3.17,
+    }
+    fake_zipf = lambda w, _lang="en": zipf_scores.get(w.lower(), 4.5)
+
+    assert score_word_wise_lemma("abnormal", zipf_fn=fake_zipf) is None
+    assert score_word_wise_lemma("more than", zipf_fn=fake_zipf) is None
+    assert score_word_wise_lemma("supercilious", zipf_fn=fake_zipf) == 1
+    assert score_word_wise_lemma("feign", zipf_fn=fake_zipf) == 2
+    assert score_word_wise_lemma("levity", zipf_fn=fake_zipf) == 2
+    assert score_word_wise_lemma("incredulous", zipf_fn=fake_zipf) == 3
+    assert score_word_wise_lemma("contiguous", zipf_fn=fake_zipf) == 4
+
+    kdb_path = tmp_path / "kindle_en_en_v1.db"
+    kdb = sqlite3.connect(str(kdb_path))
+    kdb.execute("CREATE TABLE senses (id INTEGER PRIMARY KEY, lemma TEXT)")
+    kdb.executemany(
+        "INSERT INTO senses VALUES (?, ?)",
+        [
+            (1, "abnormal"),
+            (2, "hostile"),
+            (3, "more than"),
+            (4, "feign"),
+            (5, "levity"),
+            (6, "supercilious"),
+            (7, "incredulous"),
+        ],
+    )
+    kdb.commit()
+    kdb.close()
+
+    kll_path = tmp_path / "LanguageLayer.en.TEST.kll"
+    ll = sqlite3.connect(str(kll_path))
+    ll.execute("CREATE TABLE glosses (start INTEGER PRIMARY KEY, end INTEGER, difficulty INTEGER, sense_id INTEGER, low_confidence BOOLEAN)")
+    ll.executemany(
+        "INSERT INTO glosses VALUES (?, ?, ?, ?, 0)",
+        [
+            (100, None, 4, 1),  # abnormal -> should be pruned
+            (200, None, 5, 2),  # hostile -> should be pruned
+            (300, 309, 5, 3),   # more than -> should be pruned
+            (400, None, 4, 4),  # feign -> promoted to 2
+            (500, None, 4, 5),  # levity -> promoted to 2
+            (600, None, 4, 6),  # supercilious -> promoted to 1
+            (700, None, 5, 7),  # incredulous -> promoted to 3
+        ],
+    )
+    ll.commit()
+    ll.close()
+
+    res = optimize_word_wise_kll(kll_path, kindle_db_path=kdb_path, zipf_fn=fake_zipf)
+    assert res["optimized"] is True
+    assert res["total_before"] == 7
+    assert res["pruned"] == 3
+    assert res["kept"] == 4
+
+    ll = sqlite3.connect(str(kll_path))
+    remaining = dict(ll.execute("SELECT sense_id, difficulty FROM glosses").fetchall())
+    ll.close()
+    assert remaining == {4: 2, 5: 2, 6: 1, 7: 3}
+
+
+
 
 

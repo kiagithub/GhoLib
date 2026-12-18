@@ -53,3 +53,4 @@ beautifulsoup4>=4.0.1,<4.14.0
 faust-cchardet>=2.1.18,<2.1.20
 mutagen>=1.40.0,<1.50.0
 natsort>=2.2.0,<8.5.0
+wordfreq>=3.1.1,<4.0.0
